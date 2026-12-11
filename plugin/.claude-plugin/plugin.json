@@ -1,0 +1,17 @@
+{
+  "name": "agent-platform",
+  "displayName": "Agent Platform — revue de code multi-agents",
+  "version": "1.0.0",
+  "description": "Revue de code hiérarchique en lecture seule (code, sécurité, PostgreSQL, IaC) avec routage et Quality Gate déterministes.",
+  "author": {
+    "name": "agent-platform"
+  },
+  "license": "UNLICENSED",
+  "keywords": [
+    "code-review",
+    "security",
+    "postgresql",
+    "terraform",
+    "quality-gate"
+  ]
+}

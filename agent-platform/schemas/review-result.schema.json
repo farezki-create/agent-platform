@@ -1,0 +1,68 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://agent-platform.local/schemas/review-result.schema.json",
+  "title": "Review result",
+  "description": "Common output contract of every review agent (tiers 4 and 5) and of the deterministic static-analysis step (tier 0). Reports that do not validate are treated as INCOMPLETE by the Quality Gate.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["agent", "tier", "commit_sha", "status", "summary", "findings", "checks_executed", "limitations"],
+  "properties": {
+    "schema_version": {"type": "string", "const": "1.0"},
+    "agent": {"type": "string", "pattern": "^[a-z0-9]+(-[a-z0-9]+)*$", "maxLength": 64},
+    "tier": {"type": "integer", "minimum": 0, "maximum": 5},
+    "commit_sha": {"type": "string", "pattern": "^[0-9a-f]{7,64}$"},
+    "status": {"type": "string", "enum": ["PASS", "FAIL", "INCOMPLETE"]},
+    "summary": {"type": "string", "minLength": 1, "maxLength": 4000},
+    "scope": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "base": {"type": ["string", "null"]},
+        "head": {"type": ["string", "null"]},
+        "files": {"type": "array", "items": {"type": "string"}}
+      }
+    },
+    "skills_used": {"type": "array", "items": {"type": "string"}, "uniqueItems": true},
+    "findings": {"type": "array", "items": {"$ref": "#/$defs/finding"}},
+    "checks_executed": {"type": "array", "items": {"$ref": "#/$defs/check"}},
+    "limitations": {"type": "array", "items": {"type": "string", "maxLength": 2000}}
+  },
+  "$defs": {
+    "finding": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "severity", "category", "title", "file", "line", "evidence", "impact", "recommendation", "confidence", "blocking"],
+      "properties": {
+        "id": {"type": "string", "pattern": "^[A-Z]{2,6}-[0-9]{3,}$"},
+        "severity": {"type": "string", "enum": ["CRITICAL", "HIGH", "MEDIUM", "LOW", "INFO"]},
+        "category": {"type": "string", "enum": ["security", "privacy", "supply-chain", "secrets", "sql", "database", "migration", "iac", "terraform", "quality", "architecture", "testing", "performance", "observability", "documentation", "maintainability", "accessibility", "other"]},
+        "title": {"type": "string", "minLength": 3, "maxLength": 300},
+        "file": {"type": ["string", "null"], "maxLength": 1000},
+        "line": {"type": ["integer", "null"], "minimum": 1},
+        "end_line": {"type": ["integer", "null"], "minimum": 1},
+        "evidence": {"type": "string", "minLength": 1, "maxLength": 4000},
+        "impact": {"type": "string", "minLength": 1, "maxLength": 2000},
+        "recommendation": {"type": "string", "minLength": 1, "maxLength": 4000},
+        "confidence": {"type": "string", "enum": ["HIGH", "MEDIUM", "LOW"]},
+        "finding_type": {"type": "string", "enum": ["CONFIRMED", "POTENTIAL"], "description": "CONFIRMED: reproduced or directly visible in the analysed code. POTENTIAL: hypothetical risk that needs human verification."},
+        "blocking": {"type": "boolean"},
+        "cwe": {"type": "string", "pattern": "^CWE-[0-9]+$"},
+        "owasp": {"type": "string", "maxLength": 100},
+        "tool": {"type": "string", "maxLength": 100},
+        "references": {"type": "array", "items": {"type": "string", "maxLength": 500}}
+      }
+    },
+    "check": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["name", "status"],
+      "properties": {
+        "name": {"type": "string", "pattern": "^[a-z0-9]+(-[a-z0-9]+)*$"},
+        "tool": {"type": "string", "maxLength": 100},
+        "status": {"type": "string", "enum": ["PASSED", "FAILED", "SKIPPED", "ERROR"]},
+        "mandatory": {"type": "boolean"},
+        "details": {"type": "string", "maxLength": 2000}
+      }
+    }
+  }
+}

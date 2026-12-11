@@ -1,0 +1,15 @@
+{
+  "name": "agent-platform",
+  "owner": {
+    "name": "agent-platform"
+  },
+  "description": "Plateforme de revue de code multi-agents (plugin Claude Code).",
+  "plugins": [
+    {
+      "name": "agent-platform",
+      "source": "./plugin",
+      "description": "Revue de code multi-agents en lecture seule avec Quality Gate déterministe.",
+      "category": "code-review"
+    }
+  ]
+}

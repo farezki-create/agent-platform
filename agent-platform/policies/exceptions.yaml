@@ -1,0 +1,11 @@
+# Human-approved exceptions (risk acceptance). Only humans edit this file;
+# protect it with CODEOWNERS + required review. The Quality Gate ignores any
+# exception that is expired, unapproved or not matching a fingerprint.
+# Exceptions found in report directories are ignored.
+version: 1
+exceptions: []
+# Example:
+#  - fingerprint: "security|src/api/users.ts|42|potential sql injection"
+#    reason: "Input is an internal enum, validated upstream (ticket SEC-123)"
+#    approved_by: "jane.doe"
+#    expires: "2027-03-31"

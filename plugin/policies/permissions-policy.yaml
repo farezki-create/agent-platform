@@ -1,0 +1,109 @@
+# Permissions policy (least privilege). Rendered into each harness's native
+# mechanism by generate-agents.py and enforced at runtime, where the harness
+# supports hooks, by scripts/guard-readonly.py.
+version: 1
+
+profiles:
+  reviewer:
+    description: Read-only analysis. No file writes, no commits, no network, no deployment.
+    file_writes: deny
+    network: deny
+    delegate: false
+    # Shell commands allowed for reviewers (glob on the whole command).
+    # Each segment of a pipeline must match; chaining (; && ||),
+    # redirections (> >> <) and substitutions ($( ) and backticks) are refused.
+    shell_allow:
+      - "git diff*"
+      - "git log*"
+      - "git show*"
+      - "git status*"
+      - "git rev-parse*"
+      - "git merge-base*"
+      - "git ls-files*"
+      - "git blame*"
+      - "git grep*"
+      - "git branch --show-current"
+      - "ls*"
+      - "cat *"
+      - "head*"
+      - "tail*"
+      - "wc*"
+      - "grep *"
+      - "rg *"
+      - "find *"
+      - "sort*"
+      - "uniq*"
+      - "jq *"
+      - "python3 agent-platform/scripts/detect-stack.py*"
+      - "python3 agent-platform/scripts/detect-impact.py*"
+      - "python3 agent-platform/scripts/run-static-analysis.py*"
+      - "python3 agent-platform/scripts/quality-gate.py*"
+      - "semgrep *"
+      - "gitleaks *"
+      - "trivy *"
+      - "sqlfluff lint*"
+      - "squawk *"
+      - "tflint*"
+      - "checkov *"
+      - "conftest test*"
+      - "terraform fmt -check*"
+      - "terraform validate*"
+    # Explicitly forbidden, checked before the allow list.
+    shell_deny:
+      - "git push*"
+      - "git commit*"
+      - "git reset*"
+      - "git checkout*"
+      - "git switch*"
+      - "git restore*"
+      - "git rebase*"
+      - "git merge *"
+      - "git stash*"
+      - "git tag*"
+      - "git apply*"
+      - "git am*"
+      - "rm *"
+      - "mv *"
+      - "cp *"
+      - "chmod *"
+      - "sed -i*"
+      - "terraform apply*"
+      - "terraform destroy*"
+      - "terraform import*"
+      - "terraform state*"
+      - "terraform taint*"
+      - "tofu apply*"
+      - "tofu destroy*"
+      - "supabase db push*"
+      - "supabase db reset*"
+      - "supabase migration up*"
+      - "supabase functions deploy*"
+      - "psql*"
+      - "pg_dump*"
+      - "kubectl*"
+      - "helm *"
+      - "scalingo*"
+      - "docker *"
+      - "curl*"
+      - "wget*"
+      - "npm publish*"
+      - "gh pr merge*"
+      - "gh api*"
+      - "find * -delete*"
+      - "find * -exec*"
+    find_forbidden_args: ["-delete", "-exec", "-execdir", "-ok", "-fprint"]
+
+  orchestrator:
+    description: Read-only analysis plus delegation to specialist reviewers.
+    inherits: reviewer
+    delegate: true
+
+# Actions forbidden to every review agent (documentation + prompt rendering).
+forbidden_actions:
+  - Modify business code or any file of the analysed repository.
+  - Auto-fix findings.
+  - Create commits, branches or tags; push.
+  - Deploy, run migrations, run terraform apply/destroy.
+  - Access production environments or production databases.
+  - Disclose secrets (always redact).
+  - Disable, skip or weaken security controls or the Quality Gate.

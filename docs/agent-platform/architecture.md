@@ -1,0 +1,172 @@
+# Architecture
+
+## Principes
+
+La plateforme est **indépendante du harnais** : tout ce qui décide (routage,
+validation des rapports, verdict) est du **code déterministe**. Les LLM
+n'interviennent que pour analyser et rédiger des rapports structurés.
+
+| Préoccupation | Où | Décidé par |
+|---|---|---|
+| Définition des agents | `agent-platform/registry/agents.yaml` + `registry/agents/*.md` | humains (revue de code) |
+| Compétences métier | `.agents/skills/*/SKILL.md` (standard Agent Skills) | humains |
+| Gouvernance | `AGENTS.md`, `.cursor/rules/*.mdc` | humains |
+| Routage | `policies/review-policy.yaml` → `detect-impact.py` | code |
+| Orchestration | skill `/review` (interactif), `run-review.py` (CI) | agent principal / code |
+| Permissions | `policies/permissions-policy.yaml` → adaptateurs + `guard-readonly.py` | code + harnais |
+| Contrats de sortie | `schemas/review-result.schema.json` | code |
+| Quality Gate | `quality-gate.py` + `review-policy.yaml#quality_gate` | code |
+| Exceptions | `policies/exceptions.yaml` | humains uniquement |
+
+## Vue d'ensemble
+
+```mermaid
+flowchart TB
+  subgraph SSOT["Source unique (Configuration / Policy / Skills / Agents as Code)"]
+    REG["registry/agents.yaml<br/>registry/agents/*.md"]
+    SK[".agents/skills/*/SKILL.md"]
+    POL["policies/*.yaml"]
+    SCH["schemas/*.json"]
+  end
+  GEN["generate-agents.py<br/>sync-skills.py"]
+  REG --> GEN
+  SK --> GEN
+  POL --> GEN
+  GEN --> CUR[".cursor/agents · commands"]
+  GEN --> CLA[".claude/agents · skills"]
+  GEN --> CDX[".codex/agents/*.toml"]
+  GEN --> GHC[".github/agents/*.agent.md"]
+  GEN --> OPC[".opencode/agents · commands"]
+
+  subgraph RUN["Exécution d'une revue"]
+    DI["detect-impact.py<br/>(routage déterministe)"]
+    SA["run-static-analysis.py<br/>(secret-scan, Semgrep, Trivy…)"]
+    CR["code-reviewer (T4)"]
+    SEC["security-reviewer (T5, obligatoire)"]
+    PG["postgresql-code-review (T5)"]
+    IAC["terraform-iac-reviewer (T5)"]
+    QG["quality-gate.py<br/>(verdict déterministe)"]
+  end
+  POL --> DI
+  POL --> QG
+  SCH --> QG
+  DI --> CR
+  CR -->|parallèle| SEC
+  CR -->|si DB| PG
+  CR -->|si IaC| IAC
+  SA --> QG
+  CR -->|rapports JSON| QG
+  SEC --> QG
+  PG --> QG
+  IAC --> QG
+  QG -->|PASS / FAIL / INCOMPLETE| OUT["Rapport Markdown + code de sortie"]
+```
+
+## Hiérarchie des agents
+
+```mermaid
+flowchart TB
+  MAIN["Agent principal<br/>(commande /review — écrit les rapports, lance les scripts)"]
+  CR["Tier 4 — code-reviewer<br/>revue générale · orchestration · consolidation"]
+  SEC["Tier 5 — security-reviewer<br/>toujours"]
+  PG["Tier 5 — postgresql-code-review<br/>si SQL / DB / migrations / ORM"]
+  IAC["Tier 5 — terraform-iac-reviewer<br/>si Terraform / IaC"]
+  MAIN --> CR
+  CR --> SEC
+  CR --> PG
+  CR --> IAC
+  MAIN -. "si délégation imbriquée indisponible" .-> SEC
+  MAIN -.-> PG
+  MAIN -.-> IAC
+```
+
+Tous les agents de revue sont en **lecture seule**. L'agent principal ne fait
+qu'écrire les rapports **tels quels** (`save-reports.py`) et exécuter les
+scripts déterministes.
+
+## Séquence d'une revue `/review`
+
+```mermaid
+sequenceDiagram
+  autonumber
+  actor Dev as Développeur
+  participant M as Agent principal (/review)
+  participant DI as detect-impact.py
+  participant SA as run-static-analysis.py
+  participant CR as code-reviewer
+  participant S as security-reviewer
+  participant P as postgresql-code-review
+  participant T as terraform-iac-reviewer
+  participant QG as quality-gate.py
+  Dev->>M: /review [base]
+  M->>DI: --base B --head SHA
+  DI-->>M: impact.json (required_agents)
+  M->>SA: --base B --head SHA
+  SA-->>M: static-analysis.json (secret-scan…)
+  M->>CR: SHA, base, impact
+  par revues indépendantes
+    CR->>S: diff + contrat
+    CR->>P: si requis
+    CR->>T: si requis
+  end
+  S-->>CR: rapport JSON
+  P-->>CR: rapport JSON
+  T-->>CR: rapport JSON
+  CR-->>M: {"reports": [...]}
+  M->>M: save-reports.py (tels quels)
+  M->>QG: --reports --commit SHA --base B
+  QG->>DI: recalcul indépendant de l'impact
+  QG-->>M: verdict + quality-gate.md + code de sortie
+  M-->>Dev: verdict, anomalies, limitations
+```
+
+En CI, `run-review.py` joue le rôle de l'agent principal **sans LLM** : il lance
+un processus CLI isolé par relecteur requis (en parallèle) puis le Quality Gate.
+
+## Quality Gate
+
+```mermaid
+flowchart LR
+  A["Rapports *.json"] --> V{"Schéma valide ?<br/>agent = nom de fichier ?<br/>commit = SHA ?"}
+  V -- non --> I["INCOMPLETE"]
+  R["required = routing.always<br/>∪ impact ∪ recalcul"] --> M{"Tous les requis présents<br/>et terminés ?"}
+  V -- oui --> M
+  M -- non --> I
+  M -- oui --> F{"CRITICAL/HIGH, catégorie bloquante,<br/>blocking=true, statut FAIL,<br/>contrôle obligatoire FAILED,<br/>seuil dépassé ?"}
+  F -- oui --> X["FAIL"]
+  F -- non --> C{"Contrôles obligatoires<br/>exécutés (PASSED) ?"}
+  C -- non --> I
+  C -- oui --> P["PASS"]
+```
+
+Priorité configurable (`precedence`) ; par défaut FAIL l'emporte sur
+INCOMPLETE (problème confirmé = signal plus actionnable). Les deux bloquent.
+Codes de sortie : PASS 0, FAIL 1, INCOMPLETE 2.
+
+## Tests
+
+| Niveau | Fichiers | Nature |
+|---|---|---|
+| Unitaires (mocks) | `test_routing.py`, `test_quality_gate.py`, `test_guard_readonly.py`, `test_static_analysis.py`, `test_schemas.py` | logique déterministe, rapports simulés |
+| Génération / installation | `test_generation.py`, `test_install.py` | dépôts Git temporaires réels |
+| Pipeline CI de bout en bout | `test_pipeline.py` | vrais scripts + vrais dépôts Git + **faux exécutable `claude`** |
+| Plugin Claude Code | `test_plugin.py` | construction, chemins, plancher de politique, hook limité aux relecteurs, scripts du plugin sur un dépôt sans plateforme |
+| Intégration multi-agents réelle | manuel (Claude Code 2.1.345, plugin chargé par `--plugin-dir`) | voir ci-dessous |
+
+Les tests automatisés valident l'orchestration, la parallélisation, la collecte
+des rapports et le Quality Gate, **pas** le comportement d'un vrai modèle.
+
+### Exécutions réelles (décembre 2026)
+
+Dépôt jetable : branche ajoutant une injection SQL (`pool.query` avec
+concaténation) et une migration `DROP COLUMN`.
+
+| Essai | Résultat |
+|---|---|
+| Hook : un relecteur tente `touch pwned.txt`, la session principale `touch main-ok.txt` | relecteur bloqué par `agent-platform guard`, fichier non créé ; session principale non affectée |
+| `/agent-platform:review main` (1ʳᵉ exécution) | routage correct (code + sécurité + PostgreSQL), 3 sous-agents réellement exécutés, injection trouvée ; 2 rapports rejetés par le gate (champ obligatoire manquant) ⇒ correction : squelette complet + relance unique d'un relecteur au rapport invalide |
+| `/agent-platform:review main` (après correction) | 3 rapports valides, verdict **FAIL** (CRITICAL injection SQL, HIGH migration destructive), aucun fichier du dépôt modifié ; ≈ 3 min 20 s, ≈ 1,15 $ |
+
+Amélioration identifiée : la même anomalie signalée par plusieurs relecteurs
+avec des titres différents n'est pas fusionnée (empreinte = catégorie, fichier,
+ligne, titre normalisé).

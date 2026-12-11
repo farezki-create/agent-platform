@@ -1,0 +1,170 @@
+# Gouvernance
+
+## Séparation des responsabilités
+
+| Rôle | Peut | Ne peut pas |
+|---|---|---|
+| Agents de revue (Tier 4 et 5) | lire, rechercher, lancer des commandes d'analyse en lecture seule, produire un rapport JSON | écrire, corriger, committer, pousser, déployer, accéder au réseau ou à la production, désactiver un contrôle |
+| Agent principal (`/review`) | orchestrer, enregistrer les rapports **tels quels**, lancer les scripts déterministes | modifier le code analysé, éditer un rapport, changer un verdict |
+| Agents de développement | implémenter des corrections (hors workflow de revue) | approuver leurs propres exceptions |
+| Scripts déterministes | router, valider, décider du verdict | — (pas de LLM, pas de réseau) |
+| Humains | approuver les exceptions, modifier les politiques, configurer secrets et protections de branche | — |
+
+## Matrice de routage
+
+Source : `agent-platform/policies/review-policy.yaml`, appliquée par
+`detect-impact.py` (et recalculée par `quality-gate.py --base`).
+
+| Relecteur | Déclenché par |
+|---|---|
+| `code-reviewer` | **toujours** |
+| `security-reviewer` | **toujours** |
+| `postgresql-code-review` | `.sql`, `.prisma`… ; `**/migrations/**`, `supabase/**`, dossiers ORM (`models`, `entities`, `repositories`, `prisma`, `drizzle`, `alembic`…), `integrations/supabase/types.ts` ; contenu ajouté/supprimé contenant du SQL, des appels `.from()` / `.rpc()` Supabase, Prisma, `$queryRaw`, `pool.query`… ; imports `@supabase/supabase-js`, `pg`, `prisma`, `drizzle-orm`, `knex`, `sqlalchemy`… ; ajout de ces dépendances |
+| `terraform-iac-reviewer` | `.tf`, `.tfvars`, `.hcl`, `.bicep` ; Dockerfile, compose, k8s, Helm, CloudFormation, CDK, Pulumi, Ansible, Rego ; `scalingo.json`, `Procfile`, `fly.toml`, `vercel.json`, `netlify.toml`, `supabase/config.toml` ; contenu HCL ; imports Pulumi / CDK |
+
+Règles :
+
+- **En cas de doute, la revue est déclenchée** : chemins incertains
+  (`db/**`, `infra/**`, `deploy/**`…), diff trop gros
+  (> `max_diff_bytes`) ou échec de `git diff` ⇒ relecteur(s) ajouté(s), raison
+  `uncertain` / `fail-closed`.
+- Fichiers supprimés ou renommés : l'ancien **et** le nouveau chemin sont routés.
+- Un LLM peut **ajouter** un relecteur (`--extra-agent`), jamais en retirer.
+- Le Quality Gate réapplique `routing.always` quoi que dise `impact.json`.
+
+## Matrice des permissions
+
+Source : `agent-platform/policies/permissions-policy.yaml`.
+
+| Harnais | Lecture seule imposée par | Shell | Délégation |
+|---|---|---|---|
+| Cursor | `readonly: true` (sous-agent) | restreint par le mode lecture seule de Cursor | `code-reviewer` uniquement |
+| Claude Code | `tools: Read, Grep, Glob, Bash` + `disallowedTools` + hook `PreToolUse` → `guard-readonly.py` (liste blanche, refus de `; && | > $(`…) | liste blanche | `Agent` donné à `code-reviewer` seulement |
+| Codex | `--sandbox read-only` (CLI / config) ; instructions | sandbox | instructions |
+| GitHub Copilot | `tools: [read, search, execute]` (+ `agent`) | `execute` **n'est pas** en lecture seule : protection par instructions | `agent` pour `code-reviewer` |
+| OpenCode | `permissions` : refus global puis autorisations, `edit`/`webfetch`/`websearch` refusés, shell en liste blanche | liste blanche | `subagent` limité aux Tier 5 |
+| CI (`run-review.py`) | `--permission-mode dontAsk` + `--allowedTools` + `--disallowedTools` / `--sandbox read-only` | liste blanche | aucune (processus isolés) |
+
+`.claude/settings.json` ajoute des garde-fous globaux : refus de
+`terraform destroy`, `supabase db reset --linked` ; confirmation pour
+`terraform apply`, `supabase db push`, `functions deploy`, `git push --force`.
+
+Actions interdites à tous les relecteurs : modifier le code, corriger
+automatiquement, committer, pousser, déployer, accéder à la production,
+lancer des migrations, `terraform apply/destroy/import/state`, divulguer un
+secret, désactiver un contrôle.
+
+## Quality Gate
+
+| Verdict | Conditions (une suffit) |
+|---|---|
+| **FAIL** | anomalie CRITICAL/HIGH (même `POTENTIAL`) ; catégorie `secrets` ; `blocking: true` ; rapport au statut FAIL ; contrôle obligatoire FAILED ; seuil MEDIUM/LOW dépassé (si configuré) |
+| **INCOMPLETE** | relecteur requis absent ; rapport invalide (schéma, champ inconnu, nom d'agent ≠ fichier) ; rapport `INCOMPLETE` ; commit différent (STALE) ; contrôle obligatoire non exécuté (SKIPPED/ERROR/absent) |
+| **PASS** | aucune des conditions ci-dessus |
+
+Paramètres (`quality_gate` dans `review-policy.yaml`) : `blocking_severities`,
+`blocking_categories`, `potential_findings_block`, `max_medium`, `max_low`,
+`mandatory_checks`, `precedence`, `exit_codes`.
+**Interdit** : retirer CRITICAL ou HIGH de `blocking_severities`
+(`validate-agents.py` échoue).
+
+Résistance au contournement : aucun flag, aucune variable d'environnement,
+aucun champ de rapport ne permet de sauter le gate ; un agent peut aggraver une
+sévérité, jamais l'atténuer ; un rapport PASS contenant des anomalies bloquantes
+est traité comme FAIL ; les exceptions placées dans `.agent-reports/` sont
+ignorées.
+
+## Politiques d'un dépôt et plancher de sécurité
+
+Les scripts lisent `agent-platform/policies/<fichier>` du dépôt analysé s'il
+existe, sinon la politique par défaut de la plateforme (plugin). Une politique de
+dépôt est **fusionnée** avec la politique par défaut, et un plancher codé en dur
+(`aplib.POLICY_FLOOR`) s'applique dans tous les cas :
+
+| Élément | Règle de fusion |
+|---|---|
+| `routing.always` | union ; contient toujours `code-reviewer` et `security-reviewer` |
+| règles de `routing.conditional` | union des listes (chemins, extensions, motifs, imports) : on peut en ajouter, pas en retirer |
+| `max_diff_bytes`, `max_medium`, `max_low` | minimum des deux valeurs |
+| `blocking_severities`, `blocking_categories`, `mandatory_checks` | union ; toujours ⊇ CRITICAL/HIGH, `secrets`, `secret-scan` |
+| `potential_findings_block` | vrai si l'une des deux le demande |
+| `precedence`, `exit_codes` | ceux de la plateforme |
+| `security-policy.yaml` | motifs de secrets et chemins exclus : union ; commandes des outils externes : **toujours** celles de la plateforme |
+| `permissions-policy.yaml`, schémas | toujours ceux de la plateforme |
+
+Limite connue : en CI, la politique est lue dans la branche analysée. Une PR qui
+modifie `agent-platform/policies/` ne peut pas descendre sous le plancher, mais
+peut par exemple élargir `secret_scan_allowlist_paths` : protégez ce dossier
+par CODEOWNERS.
+
+## Exceptions (acceptation de risque)
+
+Uniquement dans `agent-platform/policies/exceptions.yaml`, par un humain :
+
+```yaml
+exceptions:
+  - fingerprint: "security|src/api/users.ts|42|potential sql injection"
+    reason: "Entrée = enum interne validé en amont (ticket SEC-123)"
+    approved_by: "jane.doe"
+    expires: "2027-03-31"
+```
+
+Le fingerprint figure dans `quality-gate.json`. Une exception expirée, sans
+approbateur ou sans raison est ignorée. Une exception ne lève pas un INCOMPLETE.
+
+Recommandé (`.github/CODEOWNERS`, non créé automatiquement) :
+
+```
+/agent-platform/policies/   @equipe-securite
+/agent-platform/registry/   @equipe-plateforme
+/.github/workflows/         @equipe-plateforme
+```
+
+…avec « Require review from Code Owners » dans la protection de branche
+(action d'un administrateur).
+
+## Procédures
+
+### Ajouter un agent
+
+1. Écrire `agent-platform/registry/agents/<id>.md` (instructions neutres,
+   préfixe d'identifiant d'anomalie unique).
+2. Déclarer l'agent dans `registry/agents.yaml` (tier, rôle, profil de
+   permission, profil de modèle, skills) et l'ajouter à `delegates_to` de
+   `code-reviewer`.
+3. Si c'est conditionnel : ajouter une entrée `routing.conditional.<id>` dans
+   `review-policy.yaml` ; une commande dédiée éventuelle dans `commands`.
+4. Exécuter :
+
+```bash
+python3 agent-platform/scripts/generate-agents.py && python3 agent-platform/scripts/sync-skills.py && python3 agent-platform/scripts/validate-agents.py
+```
+
+5. Ajouter des tests de routage et de gate ; PR revue par les CODEOWNERS.
+
+### Ajouter une skill
+
+1. Créer `.agents/skills/<nom>/SKILL.md` (frontmatter `name` = nom du dossier,
+   `description` ≤ 1024 caractères ; les 10 sections obligatoires listées dans
+   `registry/skills.yaml#required_sections`).
+2. Déclarer la skill dans `registry/skills.yaml` (catégorie) et, si besoin, dans
+   les `skills` d'un agent.
+3. `sync-skills.py` (miroir `.claude/skills`), `generate-agents.py` (catalogue),
+   `validate-agents.py`.
+
+### Ajouter un harnais
+
+1. Vérifier dans la documentation officielle les formats réels (agents,
+   skills, commandes, permissions) ; ne rien inventer.
+2. Ajouter un moteur de rendu dans `generate-agents.py` (`RENDERERS`), sa
+   traduction du profil de permissions et son texte de délégation.
+3. Ajouter les contrôles lecture seule correspondants dans `validate-agents.py`
+   et un runner dans `run-review.py` si le harnais a une CLI non interactive.
+4. Documenter les écarts dans `harness-compatibility.md`.
+
+## Chaîne d'approvisionnement
+
+- Les actions GitHub sont référencées par tag ; épingler par SHA en production.
+- La CLI Claude Code est installée via npm en CI : épingler la version.
+- Les outils externes sont optionnels et activés par
+  `vars.AGENT_REVIEW_INSTALL_TOOLS` ; épingler leurs versions.

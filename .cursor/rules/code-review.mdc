@@ -1,0 +1,15 @@
+---
+description: Conventions de revue de code (périmètre Git, contrat JSON, routage déterministe). À appliquer lors de toute revue de diff, de branche ou de PR.
+alwaysApply: false
+---
+# Revue de code
+
+- Utilise `/review` (routage automatique) ou `/review-full` ; le workflow est
+  dans `.agents/skills/review/SKILL.md`.
+- Périmètre : `git merge-base HEAD origin/<défaut>`...`HEAD` ; SHA explicite.
+- Routage : `python3 agent-platform/scripts/detect-impact.py` (politique
+  `agent-platform/policies/review-policy.yaml`) ; en cas de doute, ajoute la
+  revue spécialisée.
+- Contrat : `agent-platform/schemas/review-result.schema.json` ; sévérités
+  CRITICAL/HIGH/MEDIUM/LOW/INFO ; statuts PASS/FAIL/INCOMPLETE ;
+  `finding_type` CONFIRMED ou POTENTIAL.

@@ -1,0 +1,109 @@
+name: Agent review (Quality Gate)
+
+# Revue multi-agents + Quality Gate déterministe.
+# - platform-integrity : valide la plateforme (registre, politiques, dérive des
+#   fichiers générés, tests unitaires). Aucun secret.
+# - review : routage déterministe, analyse statique, revues LLM en lecture
+#   seule (Claude Code headless), Quality Gate. Code de sortie : 0 PASS,
+#   1 FAIL, 2 INCOMPLETE -> le job échoue si le verdict n'est pas PASS.
+#
+# Pour BLOQUER le merge, un administrateur doit déclarer le check
+# « Agent review (Quality Gate) / review » comme requis dans la protection de
+# branche. Ce workflow ne modifie aucune protection de branche.
+#
+# Credentials (un seul suffit, à créer par un administrateur, jamais par l'agent) :
+#   secrets.ANTHROPIC_API_KEY ou secrets.CLAUDE_CODE_OAUTH_TOKEN.
+# Sans credential (ou PR depuis un fork), les revues LLM ne tournent pas et le
+# verdict est INCOMPLETE (fail closed).
+#
+# Recommandation : épingler les actions par SHA de commit (voir docs/agent-platform/governance.md).
+
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
+  workflow_dispatch:
+    inputs:
+      full:
+        description: "Exécuter toutes les revues (équivalent /review-full)"
+        type: boolean
+        default: false
+
+concurrency:
+  group: agent-review-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  platform-integrity:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install "pyyaml==6.0.2" "jsonschema==4.23.0"
+      - name: Validate registry, policies, skills and generated files
+        run: python3 agent-platform/scripts/validate-agents.py
+      - name: Unit tests (mocks, no LLM)
+        run: python3 -m unittest discover -s agent-platform/tests -v
+
+  review:
+    if: github.event_name == 'workflow_dispatch' || github.event.pull_request.draft == false
+    needs: platform-integrity
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install "pyyaml==6.0.2"
+
+      - name: Optional analysis tools
+        if: vars.AGENT_REVIEW_INSTALL_TOOLS == 'true'
+        run: pip install "semgrep==1.99.0" "sqlfluff==3.3.0" "checkov==3.2.350"
+
+      - name: Select runner
+        id: runner
+        env:
+          HAS_KEY: ${{ secrets.ANTHROPIC_API_KEY != '' || secrets.CLAUDE_CODE_OAUTH_TOKEN != '' }}
+        run: |
+          if [ "$HAS_KEY" = "true" ]; then echo "name=claude" >> "$GITHUB_OUTPUT"; else
+            echo "::warning::No LLM credential available: LLM reviews skipped, verdict will be INCOMPLETE."
+            echo "name=none" >> "$GITHUB_OUTPUT"; fi
+
+      - uses: actions/setup-node@v4
+        if: steps.runner.outputs.name == 'claude'
+        with:
+          node-version: "22.x"
+      - name: Install Claude Code CLI
+        if: steps.runner.outputs.name == 'claude'
+        run: npm install -g @anthropic-ai/claude-code
+
+      - name: Review + Quality Gate
+        env:
+          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+          CLAUDE_CODE_OAUTH_TOKEN: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
+          BASE_REF: ${{ github.event.pull_request.base.sha || github.event.repository.default_branch }}
+        run: |
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
+            git fetch --no-tags origin "$BASE_REF"; BASE="origin/$BASE_REF"
+          else BASE="$BASE_REF"; fi
+          FULL=""
+          if [ "${{ inputs.full }}" = "true" ]; then FULL="--full"; fi
+          python3 agent-platform/scripts/run-review.py --base "$BASE" --head HEAD \
+            --runner "${{ steps.runner.outputs.name }}" $FULL
+
+      - name: Archive reports (audit)
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: agent-review-${{ github.sha }}
+          path: .agent-reports/
+          retention-days: 90

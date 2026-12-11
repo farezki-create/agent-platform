@@ -1,0 +1,44 @@
+# Security policy used by security-reviewer and run-static-analysis.py.
+version: 1
+
+frameworks: [OWASP Top 10 2021, OWASP API Security Top 10 2023, CWE Top 25]
+
+# Built-in deterministic scanner (always available, no install needed).
+secret_patterns:
+  - {id: private-key, regex: '-----BEGIN (RSA |EC |OPENSSH |DSA |PGP )?PRIVATE KEY-----', severity: CRITICAL}
+  - {id: aws-access-key, regex: '\b(AKIA|ASIA)[0-9A-Z]{16}\b', severity: CRITICAL}
+  - {id: github-token, regex: '\bgh[pousr]_[A-Za-z0-9]{36,}\b', severity: CRITICAL}
+  - {id: slack-token, regex: '\bxox[abprs]-[A-Za-z0-9-]{10,}\b', severity: CRITICAL}
+  - {id: stripe-live-key, regex: '\b(sk|rk)_live_[A-Za-z0-9]{16,}\b', severity: CRITICAL}
+  - {id: anthropic-key, regex: '\bsk-ant-[A-Za-z0-9_-]{20,}\b', severity: CRITICAL}
+  - {id: openai-key, regex: '\bsk-(proj-)?[A-Za-z0-9]{32,}\b', severity: CRITICAL}
+  - {id: google-api-key, regex: '\bAIza[0-9A-Za-z_-]{35}\b', severity: HIGH}
+  - {id: jwt-service-role, regex: 'eyJ[A-Za-z0-9_-]{10,}\.eyJ[A-Za-z0-9_-]*c2VydmljZV9yb2xl[A-Za-z0-9_-]*\.[A-Za-z0-9_-]+', severity: CRITICAL}
+  - {id: generic-credential-assignment, regex: '(?i)\b(password|passwd|secret|api[_-]?key|access[_-]?token|client[_-]?secret)\b\s*[:=]\s*[''"][^''"\s$<>{}]{12,}[''"]', severity: HIGH}
+  - {id: connection-string-with-password, regex: '(?i)\b(postgres(ql)?|mysql|mongodb(\+srv)?|redis|amqp)://[^:\s/]+:[^@\s/]{4,}@', severity: CRITICAL}
+
+# Paths never scanned for secrets (fixtures for the scanner itself).
+secret_scan_allowlist_paths:
+  - "agent-platform/tests/fixtures/**"
+  - "**/*.lock"
+  - "**/bun.lockb"
+  - "**/package-lock.json"
+
+# External tools, used only if installed. None is installed by the
+# platform; CI installs what it needs explicitly (see workflow).
+external_tools:
+  gitleaks: {check: secrets-gitleaks, command: ["gitleaks", "detect", "--no-banner", "--redact", "--report-format", "json"]}
+  semgrep: {check: sast-semgrep, command: ["semgrep", "scan", "--config", "auto", "--json", "--quiet", "--metrics", "off"]}
+  trivy: {check: deps-trivy, command: ["trivy", "fs", "--format", "json", "--scanners", "vuln,misconfig,secret", "--quiet"]}
+  codeql: {check: sast-codeql, note: "Run through GitHub code scanning (github/codeql-action); results are read from the Security tab, not executed locally."}
+
+# Sensitive data handling (health data repositories: HDS / GDPR art. 9).
+sensitive_data:
+  never_log: [clinical content, diagnosis, free-text medical notes, national health identifiers (NIR/INS), access tokens, passwords]
+  audit_logs_contain_only: [identifiers, actor, action, timestamp]
+
+reviewer_obligations:
+  - Report severity, impact, evidence, file/line and recommendation for every finding.
+  - Never print a secret value: redact to the first 4 characters followed by ***.
+  - Distinguish CONFIRMED findings from POTENTIAL (hypothetical) risks.
+  - Never invent evidence, test results or vulnerabilities.

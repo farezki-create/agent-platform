@@ -1,0 +1,15 @@
+---
+description: Règles de sécurité permanentes (secrets, données de santé, autorisation serveur, requêtes paramétrées)
+alwaysApply: true
+---
+# Sécurité
+
+- Aucun secret en dur, dans les logs, les rapports ou les messages ; masquer
+  (`abcd***`).
+- Aucune donnée de santé ni contenu clinique dans les logs et journaux d'audit
+  (identifiants uniquement).
+- Autorisation toujours vérifiée côté serveur (RLS, Edge Functions, API).
+- Requêtes SQL paramétrées uniquement ; jamais de concaténation.
+- Jamais de `terraform apply/destroy`, `supabase db push/reset` distant,
+  `psql` vers une base partagée, ni de déploiement sans demande explicite.
+- La revue `security-reviewer` est obligatoire pour toute revue de code.

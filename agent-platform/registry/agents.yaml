@@ -1,0 +1,111 @@
+# Agent registry: single source of truth for every harness adapter.
+# Edit here, then run: python3 agent-platform/scripts/generate-agents.py
+version: 1
+# Plugin version (plugin/.claude-plugin/plugin.json). Bump it on every change:
+# Claude Code keeps users on a version until it changes.
+platform_version: "1.0.0"
+
+# Abstract model profiles, mapped to each harness's native setting.
+# `inherit` / omitted means: use the model selected by the user.
+model_profiles:
+  reasoning-high:
+    cursor: inherit
+    claude: opus
+    codex: {model_reasoning_effort: high}
+    copilot: null
+    opencode: null
+  standard:
+    cursor: inherit
+    claude: sonnet
+    codex: {model_reasoning_effort: medium}
+    copilot: null
+    opencode: null
+
+agents:
+  - id: code-reviewer
+    tier: 4
+    role: orchestrator
+    permission_profile: orchestrator
+    model_profile: reasoning-high
+    finding_prefix: CR
+    description: >-
+      Tier-4 general code reviewer and Quality Gate orchestrator. Use for any
+      review of a git diff, branch or pull request: reviews quality,
+      architecture, conventions, regressions and tests, routes to the
+      mandatory security reviewer and to the PostgreSQL / Terraform-IaC
+      specialists when impacted, consolidates their JSON reports and applies
+      the deterministic Quality Gate. Never edits code.
+    skills: [code-review, clean-code, software-architecture, testing-strategy, git-workflow, documentation, observability, performance-analysis]
+    delegates_to: [security-reviewer, postgresql-code-review, terraform-iac-reviewer]
+    instructions: agents/code-reviewer.md
+
+  - id: security-reviewer
+    tier: 5
+    role: specialist
+    permission_profile: reviewer
+    model_profile: reasoning-high
+    finding_prefix: SEC
+    mandatory: true
+    description: >-
+      Tier-5 security reviewer, mandatory for every code review. Use to audit
+      a diff or PR for OWASP Top 10 / API Top 10 issues, authn/authz, sessions,
+      injections, XSS/CSRF/SSRF, secrets, vulnerable dependencies, sensitive
+      and personal data exposure, crypto, least privilege, tenant isolation
+      and supply chain. Read-only; returns a JSON report.
+    skills: [security-review, secure-coding, infra-security]
+    instructions: agents/security-reviewer.md
+
+  - id: postgresql-code-review
+    tier: 5
+    role: specialist
+    permission_profile: reviewer
+    model_profile: reasoning-high
+    finding_prefix: PG
+    description: >-
+      Tier-5 PostgreSQL reviewer. Use when a change touches SQL, PostgreSQL,
+      Supabase, ORM code, migrations, data models, repositories/DAO,
+      transactions, RLS or schemas: query quality and performance, indexes,
+      N+1, locking, integrity, constraints, RLS, parameterization, migration
+      safety, data loss and rollback strategy. Read-only; never runs a
+      migration nor connects to a database.
+    skills: [postgresql-code-review, performance-analysis, secure-coding]
+    instructions: agents/postgresql-code-review.md
+
+  - id: terraform-iac-reviewer
+    tier: 5
+    role: specialist
+    permission_profile: reviewer
+    model_profile: reasoning-high
+    finding_prefix: IAC
+    description: >-
+      Tier-5 Terraform / Infrastructure-as-Code reviewer. Use when a change
+      touches Terraform/HCL, Dockerfiles, compose files, Kubernetes/Helm,
+      PaaS manifests (Scalingo, Procfile) or other IaC: modules, providers,
+      state, IAM, network exposure, encryption, secrets, HA, observability,
+      idempotence, destructive changes, policy compliance and cost.
+      Read-only; never runs terraform apply/destroy.
+    skills: [terraform-iac-review, infra-terraform, infra-security]
+    instructions: agents/terraform-iac-reviewer.md
+
+# Invocable workflows (slash commands). Rendered as skills with
+# disable-model-invocation (all harnesses) and as native command files
+# where the harness has them (Cursor legacy commands, OpenCode).
+commands:
+  - id: review
+    description: Review the current changes with automatic routing (code + mandatory security + impacted specialists) and apply the Quality Gate.
+    mode: auto
+  - id: review-full
+    description: Run ALL reviews (code, security, PostgreSQL, Terraform/IaC) even when their domains are not detected, then apply the Quality Gate.
+    mode: full
+  - id: review-security
+    description: Run only the mandatory security review on the current changes and validate its report.
+    mode: single
+    agent: security-reviewer
+  - id: review-postgresql
+    description: Run only the PostgreSQL / database review on the current changes and validate its report.
+    mode: single
+    agent: postgresql-code-review
+  - id: review-terraform
+    description: Run only the Terraform / IaC review on the current changes and validate its report.
+    mode: single
+    agent: terraform-iac-reviewer

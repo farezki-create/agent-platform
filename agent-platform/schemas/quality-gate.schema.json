@@ -1,0 +1,79 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://agent-platform.local/schemas/quality-gate.schema.json",
+  "title": "Quality Gate verdict",
+  "description": "Output of agent-platform/scripts/quality-gate.py. Computed deterministically from validated review reports and policies; never produced by an LLM.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["verdict", "commit_sha", "policy_version", "required_agents", "agents", "findings", "reasons", "counts", "inputs_sha256"],
+  "properties": {
+    "verdict": {"type": "string", "enum": ["PASS", "FAIL", "INCOMPLETE"]},
+    "commit_sha": {"type": "string"},
+    "policy_version": {"type": "integer", "minimum": 1},
+    "required_agents": {"type": "array", "items": {"type": "string"}, "uniqueItems": true},
+    "agents": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["agent", "required", "state", "reported_status", "effective_status", "errors"],
+        "properties": {
+          "agent": {"type": "string"},
+          "required": {"type": "boolean"},
+          "state": {"type": "string", "enum": ["OK", "MISSING", "INVALID", "STALE", "DUPLICATE"]},
+          "reported_status": {"type": ["string", "null"], "enum": ["PASS", "FAIL", "INCOMPLETE", null]},
+          "effective_status": {"type": "string", "enum": ["PASS", "FAIL", "INCOMPLETE"]},
+          "errors": {"type": "array", "items": {"type": "string"}}
+        }
+      }
+    },
+    "findings": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["fingerprint", "severity", "category", "title", "file", "line", "sources", "blocking", "excepted"],
+        "properties": {
+          "fingerprint": {"type": "string"},
+          "severity": {"type": "string", "enum": ["CRITICAL", "HIGH", "MEDIUM", "LOW", "INFO"]},
+          "category": {"type": "string"},
+          "title": {"type": "string"},
+          "file": {"type": ["string", "null"]},
+          "line": {"type": ["integer", "null"]},
+          "finding_type": {"type": "string"},
+          "confidence": {"type": "string"},
+          "recommendation": {"type": "string"},
+          "sources": {"type": "array", "items": {"type": "string"}},
+          "blocking": {"type": "boolean"},
+          "excepted": {"type": "boolean"}
+        }
+      }
+    },
+    "reasons": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["verdict", "code", "message"],
+        "properties": {
+          "verdict": {"type": "string", "enum": ["FAIL", "INCOMPLETE"]},
+          "code": {"type": "string"},
+          "message": {"type": "string"}
+        }
+      }
+    },
+    "counts": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["CRITICAL", "HIGH", "MEDIUM", "LOW", "INFO"],
+      "properties": {
+        "CRITICAL": {"type": "integer", "minimum": 0},
+        "HIGH": {"type": "integer", "minimum": 0},
+        "MEDIUM": {"type": "integer", "minimum": 0},
+        "LOW": {"type": "integer", "minimum": 0},
+        "INFO": {"type": "integer", "minimum": 0}
+      }
+    },
+    "inputs_sha256": {"type": "string"}
+  }
+}

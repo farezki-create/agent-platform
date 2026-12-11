@@ -1,0 +1,8 @@
+# agent-platform — configuration Codex au niveau du projet.
+# Chargée uniquement si le projet est approuvé (trusted) dans Codex.
+# Les agents personnalisés sont découverts dans .codex/agents/*.toml et les
+# skills dans .agents/skills/ : rien à déclarer ici.
+
+[agents]
+# Nombre maximal de sous-agents ouverts en parallèle (revues tier 5).
+max_concurrent_threads_per_session = 4

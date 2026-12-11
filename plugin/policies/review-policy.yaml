@@ -1,0 +1,158 @@
+# Review policy: routing + Quality Gate thresholds (harness independent).
+# Single source of truth read by detect-impact.py, quality-gate.py and the
+# generators. An LLM may ADD reviewers (via --extra-agent) but can never
+# remove one listed here: the gate re-applies `routing.always` itself.
+version: 1
+
+routing:
+  # Mandatory for every review, whatever the diff.
+  always:
+    - code-reviewer
+    - security-reviewer
+
+  # Specialist reviews. A reviewer is required as soon as ONE signal
+  # matches. Signals are evaluated on added, modified, deleted AND renamed
+  # files (old and new path), so deleting a migration still triggers it.
+  conditional:
+    postgresql-code-review:
+      domain: database
+      extensions: [".sql", ".psql", ".pgsql", ".plpgsql", ".prisma"]
+      paths:
+        - "**/migrations/**"
+        - "**/migration/**"
+        - "supabase/**"
+        - "**/prisma/**"
+        - "**/drizzle/**"
+        - "**/models/**"
+        - "**/entities/**"
+        - "**/repositories/**"
+        - "**/repository/**"
+        - "**/dao/**"
+        - "**/schema.prisma"
+        - "**/knexfile.*"
+        - "**/ormconfig.*"
+        - "**/drizzle.config.*"
+        - "**/alembic/**"
+        - "**/integrations/supabase/types.ts"
+      # Paths where a DB impact is plausible but not certain: trigger anyway
+      # (fail-safe principle "in doubt, review").
+      uncertain_paths:
+        - "**/db/**"
+        - "**/database/**"
+        - "**/persistence/**"
+        - "**/*repository*"
+        - "**/*dao.*"
+        - "**/*.sql.*"
+      # Regexes applied to changed lines (added and removed).
+      content_patterns:
+        - '(?i)\bselect\b[\s\S]{0,200}\bfrom\b'
+        - '(?i)\binsert\s+into\b'
+        - '(?i)\bupdate\s+[\w."]+\s+set\b'
+        - '(?i)\bdelete\s+from\b'
+        - '(?i)\b(create|alter|drop)\s+(table|index|policy|function|trigger|view|schema|type|extension|materialized\s+view)\b'
+        - '(?i)\b(grant|revoke)\b\s+\w+.*\bon\b'
+        - '(?i)row\s+level\s+security|\bauth\.uid\(\)|\bauth\.jwt\(\)'
+        - '\.from\(\s*[''"`][\w.]+[''"`]\s*\)'
+        - '\.rpc\(\s*[''"`]'
+        - '\bprisma\.\w+\.(findMany|findFirst|findUnique|create|createMany|update|updateMany|upsert|delete|deleteMany)\b'
+        - '\$queryRaw|\$executeRaw|\bsql`|\bknex\(|\.raw\('
+        - '\b(pool|client|db|pg)\.query\('
+        - '(?i)\b(begin|commit|rollback)\s*(transaction|;)'
+      imports:
+        - "@supabase/supabase-js"
+        - "@supabase/postgrest-js"
+        - "pg"
+        - "postgres"
+        - "@prisma/client"
+        - "prisma"
+        - "drizzle-orm"
+        - "knex"
+        - "typeorm"
+        - "sequelize"
+        - "kysely"
+        - "psycopg"
+        - "psycopg2"
+        - "asyncpg"
+        - "sqlalchemy"
+      dependency_files: ["package.json", "deno.json", "import_map.json", "requirements*.txt", "pyproject.toml", "Pipfile", "go.mod", "Gemfile", "pom.xml", "build.gradle*"]
+
+    terraform-iac-reviewer:
+      domain: infrastructure
+      extensions: [".tf", ".tfvars", ".hcl", ".bicep"]
+      paths:
+        - "**/*.tf.json"
+        - "**/.terraform.lock.hcl"
+        - "**/terragrunt.hcl"
+        - "**/Dockerfile"
+        - "**/Dockerfile.*"
+        - "**/*.dockerfile"
+        - "**/docker-compose*.yml"
+        - "**/docker-compose*.yaml"
+        - "**/compose*.yaml"
+        - "**/k8s/**"
+        - "**/kubernetes/**"
+        - "**/helm/**"
+        - "**/charts/**"
+        - "**/kustomization.yaml"
+        - "**/cloudformation/**"
+        - "**/cdk.json"
+        - "**/Pulumi.*"
+        - "**/ansible/**"
+        - "**/policy/**/*.rego"
+        - "scalingo.json"
+        - "Procfile"
+        - "app.json"
+        - "fly.toml"
+        - "vercel.json"
+        - "netlify.toml"
+        - "supabase/config.toml"
+      uncertain_paths:
+        - "infra/**"
+        - "infrastructure/**"
+        - "deploy/**"
+        - "deployment/**"
+        - "ops/**"
+        - "**/*-scaleway/**"
+      content_patterns:
+        - '^\s*(resource|data|module|provider|variable|output)\s+"[\w-]+"'
+        - '^\s*terraform\s*\{'
+        - '^\s*backend\s+"[\w-]+"'
+      imports:
+        - "@pulumi/pulumi"
+        - "aws-cdk-lib"
+        - "cdktf"
+      dependency_files: ["package.json", "requirements*.txt", "pyproject.toml", "go.mod"]
+
+  # When the diff cannot be computed reliably (too large, git error),
+  # every specialist is required (fail closed).
+  max_diff_bytes: 5000000
+
+quality_gate:
+  # Severities that always fail the gate. An agent can ESCALATE a finding
+  # with "blocking": true, but can never de-escalate these.
+  blocking_severities: [CRITICAL, HIGH]
+  # Categories that block whatever their severity (policy violations).
+  blocking_categories: [secrets]
+  # Hypothetical (POTENTIAL) findings at a blocking severity still block:
+  # a human must confirm or except them (fail closed).
+  potential_findings_block: true
+  # Optional numeric thresholds (null = unlimited).
+  max_medium: null
+  max_low: null
+  # Mandatory deterministic checks, looked up in checks_executed of all
+  # reports. Missing / SKIPPED / ERROR -> INCOMPLETE ; FAILED -> FAIL.
+  mandatory_checks:
+    - secret-scan
+  # When both FAIL and INCOMPLETE conditions exist the verdict is FAIL
+  # (a confirmed blocking problem is the more actionable signal). Both
+  # verdicts block the merge.
+  precedence: [FAIL, INCOMPLETE, PASS]
+  exit_codes: {PASS: 0, FAIL: 1, INCOMPLETE: 2}
+
+ci:
+  # Without an LLM runner (CLI missing, no credentials) the LLM reviews cannot
+  # run: their reports are missing and the gate reports INCOMPLETE (fail
+  # closed). There is deliberately no option to downgrade this.
+  default_runner: claude
+  timeout_seconds_per_agent: 900
+  max_parallel_agents: 4

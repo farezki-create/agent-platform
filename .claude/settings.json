@@ -1,0 +1,16 @@
+{
+  "permissions": {
+    "deny": [
+      "Bash(terraform destroy:*)",
+      "Bash(tofu destroy:*)",
+      "Bash(supabase db reset --linked:*)"
+    ],
+    "ask": [
+      "Bash(terraform apply:*)",
+      "Bash(tofu apply:*)",
+      "Bash(supabase db push:*)",
+      "Bash(supabase functions deploy:*)",
+      "Bash(git push --force:*)"
+    ]
+  }
+}

@@ -1,0 +1,184 @@
+#!/usr/bin/env python3
+"""Non-interactive review pipeline (CI/CD), harness-agnostic.
+
+  1. detect-impact.py        -> required reviewers (deterministic)
+  2. run-static-analysis.py  -> deterministic checks (secret-scan, tools)
+  3. one CLI process per required reviewer, in parallel, read-only:
+       --runner claude : `claude -p` (Claude Code headless)
+       --runner codex  : `codex exec --sandbox read-only`
+       --runner none   : no LLM review (reports missing -> INCOMPLETE)
+  4. quality-gate.py         -> verdict + Markdown + exit code (0/1/2)
+
+In CI the orchestration is done by this script, not by an LLM: each reviewer
+runs isolated, cannot delegate, and its JSON report is validated by the gate.
+A reviewer that fails, times out or returns invalid JSON gets no report
+(never a fabricated one) and the gate answers INCOMPLETE.
+
+  run-review.py --base origin/main --head HEAD --runner claude
+"""
+from __future__ import annotations
+
+import argparse
+import concurrent.futures as cf
+import json
+import os
+import shutil
+import subprocess
+import sys
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import aplib  # noqa: E402
+
+CLAUDE_ALLOWED = ("Read,Grep,Glob,Bash(git diff:*),Bash(git log:*),Bash(git show:*),"
+                  "Bash(git blame:*),Bash(git ls-files:*),Bash(git rev-parse:*)")
+CLAUDE_DENIED = "Write,Edit,MultiEdit,NotebookEdit,WebFetch,WebSearch,Agent"
+
+
+def agent_instructions(root: Path, agent_id: str) -> str:
+    """Use the generated Claude definition body (same text for every runner)."""
+    text = (root / ".claude" / "agents" / f"{agent_id}.md").read_text(encoding="utf-8")
+    _, body = aplib.split_frontmatter(text)
+    return body
+
+
+def build_prompt(root: Path, agent_id: str, base: str, sha: str, impact: dict) -> str:
+    files = "\n".join(f"- {f['status']}: {f['path']}" + (f" (from {f['old_path']})" if f.get("old_path") else "")
+                      for f in impact["files"][:400])
+    return f"""{agent_instructions(root, agent_id)}
+
+---
+## Exécution CI non interactive
+
+- Tu es l'agent `{agent_id}`. Tu ne délègues pas : chaque relecteur requis est
+  lancé séparément par la CI ({', '.join(impact['required_agents'])}).
+- Périmètre : `git diff {base}...{sha}` (commit analysé `{sha}`).
+- Résultats déterministes disponibles : `.agent-reports/static-analysis.json`, `.agent-reports/impact.json`.
+- Fichiers modifiés :
+{files}
+
+Réponds UNIQUEMENT par le JSON de TON rapport (objet unique, pas d'enveloppe,
+pas de texte autour), avec "agent": "{agent_id}" et "commit_sha": "{sha}".
+"""
+
+
+def run_claude(root: Path, prompt: str, schema_text: str, timeout: int, log: Path) -> str | None:
+    cmd = ["claude", "-p", prompt, "--output-format", "json", "--permission-mode", "dontAsk",
+           "--allowedTools", CLAUDE_ALLOWED, "--disallowedTools", CLAUDE_DENIED, "--max-turns", "40"]
+    try:
+        helptext = subprocess.run(["claude", "--help"], capture_output=True, text=True, timeout=60).stdout
+    except (OSError, subprocess.TimeoutExpired):
+        helptext = ""
+    if "--json-schema" in helptext:
+        cmd += ["--json-schema", schema_text]
+    p = subprocess.run(cmd, cwd=root, capture_output=True, text=True, timeout=timeout)
+    log.write_text(f"exit={p.returncode}\n--- stderr\n{p.stderr[-20000:]}\n--- stdout\n{p.stdout[-50000:]}",
+                   encoding="utf-8")
+    if p.returncode != 0:
+        return None
+    try:
+        out = json.loads(p.stdout)
+    except json.JSONDecodeError:
+        return None
+    if out.get("is_error"):
+        return None
+    if isinstance(out.get("structured_output"), dict):
+        return json.dumps(out["structured_output"])
+    return out.get("result")
+
+
+def run_codex(root: Path, prompt: str, schema_text: str, timeout: int, log: Path) -> str | None:
+    last = log.with_suffix(".last.txt")
+    cmd = ["codex", "exec", "--sandbox", "read-only", "--ephemeral", "-o", str(last), prompt]
+    p = subprocess.run(cmd, cwd=root, capture_output=True, text=True, timeout=timeout)
+    log.write_text(f"exit={p.returncode}\n--- stderr\n{p.stderr[-20000:]}\n--- stdout\n{p.stdout[-50000:]}",
+                   encoding="utf-8")
+    if p.returncode != 0 or not last.exists():
+        return None
+    return last.read_text(encoding="utf-8")
+
+
+RUNNERS = {"claude": ("claude", run_claude), "codex": ("codex", run_codex)}
+
+
+def main(argv=None) -> int:
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("--root", type=Path, default=Path.cwd())
+    ap.add_argument("--base", required=True)
+    ap.add_argument("--head", default="HEAD")
+    ap.add_argument("--runner", choices=["claude", "codex", "none"], default=os.environ.get("AGENT_REVIEW_RUNNER"))
+    ap.add_argument("--full", action="store_true")
+    ap.add_argument("--reports", type=Path, default=Path(".agent-reports"))
+    args = ap.parse_args(argv)
+
+    root = Path(aplib.git(args.root.resolve(), "rev-parse", "--show-toplevel").strip())
+    paths = aplib.platform_paths(root)
+    policy = aplib.load_review_policy(paths)
+    ci = policy.get("ci", {})
+    runner = args.runner or ci.get("default_runner", "claude")
+    reports = args.reports if args.reports.is_absolute() else root / args.reports
+    reports.mkdir(parents=True, exist_ok=True)
+    for old in reports.glob("*.json"):
+        old.unlink()
+    logs = reports / "runner-logs"
+    logs.mkdir(exist_ok=True)
+    sha = aplib.head_sha(root, args.head)
+    if not sha:
+        print(f"cannot resolve {args.head}", file=sys.stderr)
+        return 3
+    scripts = aplib.SCRIPTS_DIR
+    py = sys.executable
+
+    impact_cmd = [py, str(scripts / "detect-impact.py"), "--root", str(root), "--base", args.base,
+                  "--head", sha, "--out", str(reports / "impact.json")] + (["--full"] if args.full else [])
+    subprocess.run(impact_cmd, check=True)
+    subprocess.run([py, str(scripts / "run-static-analysis.py"), "--root", str(root), "--base", args.base,
+                    "--head", sha, "--out", str(reports / "static-analysis.json")], check=True)
+    impact = aplib.load_json(reports / "impact.json")
+
+    if runner == "none":
+        print("runner=none: LLM reviews not executed; the Quality Gate will report INCOMPLETE.", file=sys.stderr)
+    else:
+        binary, fn = RUNNERS[runner]
+        if not shutil.which(binary):
+            print(f"runner '{runner}' not installed: reviews cannot run (INCOMPLETE).", file=sys.stderr)
+        else:
+            schema_text = paths["review_schema"].read_text(encoding="utf-8")
+            save = aplib.load_script("save-reports")
+            timeout = int(ci.get("timeout_seconds_per_agent", 900))
+
+            def review(agent_id: str) -> tuple[str, str]:
+                log = logs / f"{agent_id}.log"
+                try:
+                    raw = fn(root, build_prompt(root, agent_id, args.base, sha, impact), schema_text, timeout, log)
+                except subprocess.TimeoutExpired:
+                    return agent_id, "timeout (no report)"
+                if not raw:
+                    return agent_id, "runner failed (no report)"
+                try:
+                    rep = save.extract_json(raw)
+                except json.JSONDecodeError:
+                    return agent_id, "output is not JSON (no report)"
+                if not isinstance(rep, dict):
+                    return agent_id, "output is not a JSON object (no report)"
+                # Written verbatim; the gate validates agent name, commit and schema.
+                (reports / f"{agent_id}.json").write_text(aplib.dump_json(rep), encoding="utf-8")
+                return agent_id, "report written"
+
+            with cf.ThreadPoolExecutor(max_workers=int(ci.get("max_parallel_agents", 4))) as pool:
+                for agent_id, state in pool.map(review, impact["required_agents"]):
+                    print(f"{agent_id}: {state}", file=sys.stderr)
+
+    gate = subprocess.run([py, str(scripts / "quality-gate.py"), "--root", str(root), "--reports", str(reports),
+                           "--commit", sha, "--impact", str(reports / "impact.json"), "--base", args.base,
+                           "--head", sha, "--markdown", str(reports / "quality-gate.md")]
+                          + (["--full"] if args.full else []))
+    summary = os.environ.get("GITHUB_STEP_SUMMARY")
+    if summary and (reports / "quality-gate.md").exists():
+        with open(summary, "a", encoding="utf-8") as fh:
+            fh.write((reports / "quality-gate.md").read_text(encoding="utf-8"))
+    return gate.returncode
+
+
+if __name__ == "__main__":
+    sys.exit(main())

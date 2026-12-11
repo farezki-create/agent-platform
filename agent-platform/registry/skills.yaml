@@ -1,0 +1,23 @@
+# Skill catalogue. Each skill lives in .agents/skills/<id>/SKILL.md
+# (Agent Skills open standard). validate-agents.py checks this file
+# against the directories.
+version: 1
+categories:
+  review: [code-review, security-review, postgresql-code-review, terraform-iac-review]
+  frontend: [app-frontend-api-service, app-frontend-feature, app-frontend-local-env, app-frontend-test-debug]
+  backend: [app-backend-api-service, app-backend-feature, app-backend-local-env, app-backend-test-debug]
+  infrastructure: [infra-terraform, infra-security, infra-local-env, infra-test-debug]
+  transverse: [git-workflow, clean-code, software-architecture, secure-coding, testing-strategy, documentation, observability, performance-analysis]
+  workflow: [review, review-full, review-security, review-postgresql, review-terraform]
+# Sections every non-workflow SKILL.md must contain (checked by validate-agents.py).
+required_sections:
+  - Objectifs
+  - Déclencheurs
+  - Prérequis
+  - Instructions opérationnelles
+  - Checklist
+  - Outils autorisés
+  - Contraintes
+  - Critères de validation
+  - Format de sortie
+  - Références techniques
