@@ -123,6 +123,95 @@ routing:
         - "cdktf"
       dependency_files: ["package.json", "requirements*.txt", "pyproject.toml", "go.mod"]
 
+    ai-llm-reviewer:
+      domain: ai
+      extensions: [".prompt", ".jinja2", ".j2"]
+      # Globs are case-insensitive. `*x*` matches a file name, `*x*/**` a
+      # directory name.
+      paths:
+        - "**/prompts/**"
+        - "**/prompt/**"
+        - "**/*prompt*"
+        - "**/llm/**"
+        - "**/llms/**"
+        - "**/rag/**"
+        - "**/*embedding*"
+        - "**/*embedding*/**"
+        - "**/*chatbot*"
+        - "**/*chatbot*/**"
+        - "**/*ollama*"
+        - "**/*ollama*/**"
+        - "**/*openai*"
+        - "**/*openai*/**"
+        - "**/*mistral*"
+        - "**/*mistral*/**"
+        - "**/*-ai-*/**"
+        - "**/ai-*/**"
+        - "**/*-ai/**"
+      # Plausible but not certain: review anyway ("in doubt, review").
+      uncertain_paths:
+        - "**/ai/**"
+        - "**/*assistant*"
+        - "**/*assistant*/**"
+        - "**/llm*"
+        - "**/*-llm*"
+        - "**/*_llm*"
+        - "**/*llm-*"
+        - "**/*llm_*"
+        - "**/ai-*"
+        - "**/ai_*"
+        - "**/*-ai-*"
+        - "**/*_ai_*"
+        - "**/*-ai.*"
+        - "**/*_ai.*"
+      # Most apps call model APIs with plain HTTP: detect the call itself,
+      # not only SDK imports.
+      content_patterns:
+        - '(?i)\b(api\.openai\.com|api\.anthropic\.com|api\.mistral\.ai|api\.deepseek\.com|generativelanguage\.googleapis\.com|aiplatform\.googleapis\.com|openai\.azure\.com|api\.groq\.com|api\.together\.xyz|openrouter\.ai|api\.perplexity\.ai|api\.scaleway\.ai|api\.cohere\.(ai|com)|api-inference\.huggingface\.co|router\.huggingface\.co|ai\.gateway\.lovable\.dev|bedrock-runtime)\b'
+        - '/v1/(chat/completions|completions|embeddings|messages|responses|audio/transcriptions|images/generations)\b'
+        - '(?i)\bollama'
+        - '\brole["'']?\s*:\s*[''"`](system|assistant|developer)[''"`]'
+        - '(?i)\bsystem_?prompt\b'
+        - '[''"`](gpt-(3\.5|4|5)[\w.-]*|chatgpt-[\w.-]+|claude-[\w.-]+|mistral-[\w.-]+|(open-)?mixtral[\w.-]*|deepseek-[\w.-]+|llama-?\d[\w.:-]*|llava[\w.:-]*|gemini-[\w.-]+|gemma[\w.:-]*|qwen[\w.:-]*|text-embedding-[\w.-]+|whisper-[\w.-]+|nomic-embed[\w.-]*|dall-e-\d)[''"`]'
+        - '\b(OPENAI|ANTHROPIC|MISTRAL|DEEPSEEK|GEMINI|GOOGLE_AI|GROQ|PERPLEXITY|HUGGINGFACE|HF|COHERE|TOGETHER|OPENROUTER|LOVABLE|OLLAMA|LLM|AI)_(API_KEY|KEY|TOKEN|BASE_URL|URL|HOST|MODEL)\b'
+        - '\b(max_tokens|max_completion_tokens|maxOutputTokens|tool_choice|response_format)\b'
+      imports:
+        - "openai"
+        - "@anthropic-ai/sdk"
+        - "anthropic"
+        - "@mistralai/mistralai"
+        - "mistralai"
+        - "@google/genai"
+        - "@google/generative-ai"
+        - "google.generativeai"
+        - "google.genai"
+        - "ai"
+        - "@ai-sdk/openai"
+        - "@ai-sdk/anthropic"
+        - "@ai-sdk/mistral"
+        - "@ai-sdk/google"
+        - "langchain"
+        - "@langchain/core"
+        - "@langchain/openai"
+        - "langchain_core"
+        - "langchain_openai"
+        - "llamaindex"
+        - "llama_index"
+        - "ollama"
+        - "groq-sdk"
+        - "groq"
+        - "cohere-ai"
+        - "cohere"
+        - "litellm"
+        - "@huggingface/inference"
+        - "@huggingface/transformers"
+        - "@xenova/transformers"
+        - "transformers"
+        - "sentence_transformers"
+        - "tiktoken"
+        - "@modelcontextprotocol/sdk"
+      dependency_files: ["package.json", "deno.json", "import_map.json", "requirements*.txt", "pyproject.toml", "Pipfile", "go.mod", "Gemfile", "pom.xml", "build.gradle*"]
+
   # When the diff cannot be computed reliably (too large, git error),
   # every specialist is required (fail closed).
   max_diff_bytes: 5000000

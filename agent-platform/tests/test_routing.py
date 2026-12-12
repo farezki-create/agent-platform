@@ -7,6 +7,7 @@ import json
 di = aplib.load_script("detect-impact")
 POLICY = aplib.load_yaml(SRC / "agent-platform/policies/review-policy.yaml")
 CR, SEC, PG, IAC = "code-reviewer", "security-reviewer", "postgresql-code-review", "terraform-iac-reviewer"
+AI = "ai-llm-reviewer"
 
 
 def ch(path, added=(), removed=(), status="modified", old_path=None):
@@ -78,10 +79,50 @@ class RoutingScenarios(unittest.TestCase):
         self.assertIn(IAC, agents([ch("scalingo.json", ['{"name": "x"}'])]))
 
     def test_full_requires_everything(self):
-        self.assertEqual(agents([ch("README.md")], full=True), [CR, SEC, PG, IAC])
+        self.assertEqual(agents([ch("README.md")], full=True), [CR, SEC, AI, PG, IAC])
 
     def test_fail_closed_when_diff_unreadable(self):
-        self.assertEqual(agents([], notes=["git diff failed"]), [CR, SEC, PG, IAC])
+        self.assertEqual(agents([], notes=["git diff failed"]), [CR, SEC, AI, PG, IAC])
+
+    def test_ai_http_call_without_sdk(self):
+        for line in ['const r = await fetch("https://api.mistral.ai/v1/chat/completions", {',
+                     "  messages: [{ role: 'system', content: SYSTEM }, { role: 'user', content: q }],",
+                     'const res = await fetch(`${base}/v1/embeddings`, opts);',
+                     '  model: "deepseek-chat",',
+                     "const key = Deno.env.get('OPENAI_API_KEY');",
+                     "const r = await ollamaClient.generate(prompt);",
+                     '    {"role": "system", "content": prompt},']:
+            with self.subTest(line=line):
+                res = di.route([ch("supabase/functions/analyze-wound/index.ts", [line])], POLICY)
+                self.assertIn(AI, res["required_agents"])
+                self.assertTrue(res["domains"]["ai"])
+
+    def test_ai_sdk_imports_and_dependencies(self):
+        for path, line in [("src/chat.ts", "import OpenAI from 'openai';"),
+                           ("src/chat.ts", "import { generateText } from 'ai';"),
+                           ("src/chat.ts", "import { createMistral } from '@ai-sdk/mistral';"),
+                           ("svc/rag.py", "from langchain_core.prompts import ChatPromptTemplate"),
+                           ("svc/llm.py", "import anthropic"),
+                           ("package.json", '    "@anthropic-ai/sdk": "^0.40.0",'),
+                           ("requirements.txt", "transformers==4.46.0")]:
+            with self.subTest(path=path, line=line):
+                self.assertIn(AI, agents([ch(path, [line])]))
+
+    def test_ai_paths(self):
+        for path in ["supabase/functions/extract-medical-terms/prompt-ccam.ts", "prompts/triage.md",
+                     "src/components/NurseChatbot.tsx", "src/services/localEmbeddingService.ts",
+                     "supabase/functions/ollama-proxy/index.ts", "src/lib/llm/router.ts"]:
+            with self.subTest(path=path):
+                self.assertIn(AI, agents([ch(path, ["export const x = 1;"])]))
+
+    def test_non_ai_code_does_not_trigger_ai_review(self):
+        for path, line in [("src/components/Detail.tsx", "const role = user.role; // admin"),
+                           ("src/mail.ts", "await sendMail({ to, subject: 'Rendez-vous' });"),
+                           ("src/AllMembers.tsx", "export const AllMembers = () => null;"),
+                           ("src/Airport.tsx", "const maintainer = 'x';"),
+                           ("src/form.ts", "const prompt = window.confirm('Supprimer ?');")]:
+            with self.subTest(path=path):
+                self.assertNotIn(AI, agents([ch(path, [line])]))
 
     def test_llm_can_add_but_not_remove(self):
         self.assertIn(IAC, agents([ch("src/x.ts")], extra_agents=[IAC]))

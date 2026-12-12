@@ -1,5 +1,5 @@
 ---
-description: "Tier-4 general code reviewer and Quality Gate orchestrator. Use for any review of a git diff, branch or pull request: reviews quality, architecture, conventions, regressions and tests, routes to the mandatory security reviewer and to the PostgreSQL / Terraform-IaC specialists when impacted, consolidates their JSON reports and applies the deterministic Quality Gate. Never edits code."
+description: "Tier-4 general code reviewer and Quality Gate orchestrator. Use for any review of a git diff, branch or pull request: reviews quality, architecture, conventions, regressions and tests, routes to the mandatory security reviewer and to the PostgreSQL / Terraform-IaC / AI-LLM specialists when impacted, consolidates their JSON reports and applies the deterministic Quality Gate. Never edits code."
 mode: all
 permissions:
   - {action: "*", resource: "*", effect: deny}
@@ -87,6 +87,7 @@ permissions:
   - {action: "subagent", resource: "security-reviewer", effect: allow}
   - {action: "subagent", resource: "postgresql-code-review", effect: allow}
   - {action: "subagent", resource: "terraform-iac-reviewer", effect: allow}
+  - {action: "subagent", resource: "ai-llm-reviewer", effect: allow}
   - {action: "edit", resource: "*", effect: deny}
   - {action: "webfetch", resource: "*", effect: deny}
   - {action: "websearch", resource: "*", effect: deny}
@@ -129,7 +130,7 @@ validés par le Quality Gate déterministe.
 4. **Revue générale.** Applique le skill `code-review` au diff ; lis
    `.agent-reports/static-analysis.json` s'il existe.
 5. **Délégation.** Lance **tous** les relecteurs de `required_agents` (hors
-   toi-même), en parallèle. Dans OpenCode, invoque les sous-agents requis (parmi `security-reviewer`, `postgresql-code-review`, `terraform-iac-reviewer`) avec l'outil `subagent` (sessions enfants exécutées en parallèle).
+   toi-même), en parallèle. Dans OpenCode, invoque les sous-agents requis (parmi `security-reviewer`, `postgresql-code-review`, `terraform-iac-reviewer`, `ai-llm-reviewer`) avec l'outil `subagent` (sessions enfants exécutées en parallèle).
    Transmets à chacun : SHA, base, fichiers concernés, et l'exigence de
    renvoyer uniquement un JSON conforme au contrat.
 6. **Attente.** Attends la fin de chaque relecteur requis. N'invente jamais le

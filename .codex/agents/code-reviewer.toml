@@ -3,7 +3,7 @@
 # Sandbox: agent files cannot override sandbox_mode; run reviews with
 # `codex exec --sandbox read-only` (see docs/agent-platform/harness-compatibility.md).
 name = "code-reviewer"
-description = "Tier-4 general code reviewer and Quality Gate orchestrator. Use for any review of a git diff, branch or pull request: reviews quality, architecture, conventions, regressions and tests, routes to the mandatory security reviewer and to the PostgreSQL / Terraform-IaC specialists when impacted, consolidates their JSON reports and applies the deterministic Quality Gate. Never edits code."
+description = "Tier-4 general code reviewer and Quality Gate orchestrator. Use for any review of a git diff, branch or pull request: reviews quality, architecture, conventions, regressions and tests, routes to the mandatory security reviewer and to the PostgreSQL / Terraform-IaC / AI-LLM specialists when impacted, consolidates their JSON reports and applies the deterministic Quality Gate. Never edits code."
 model_reasoning_effort = "high"
 developer_instructions = '''
 # Code Reviewer — Tier 4 (orchestrateur et Quality Gate)
@@ -42,7 +42,7 @@ validés par le Quality Gate déterministe.
 4. **Revue générale.** Applique le skill `code-review` au diff ; lis
    `.agent-reports/static-analysis.json` s'il existe.
 5. **Délégation.** Lance **tous** les relecteurs de `required_agents` (hors
-   toi-même), en parallèle. Dans Codex, lance les agents personnalisés requis (parmi `security-reviewer`, `postgresql-code-review`, `terraform-iac-reviewer`) avec `spawn_agent`, puis attends-les avec `wait_agent` ; ils s'exécutent en parallèle dans des fils séparés.
+   toi-même), en parallèle. Dans Codex, lance les agents personnalisés requis (parmi `security-reviewer`, `postgresql-code-review`, `terraform-iac-reviewer`, `ai-llm-reviewer`) avec `spawn_agent`, puis attends-les avec `wait_agent` ; ils s'exécutent en parallèle dans des fils séparés.
    Transmets à chacun : SHA, base, fichiers concernés, et l'exigence de
    renvoyer uniquement un JSON conforme au contrat.
 6. **Attente.** Attends la fin de chaque relecteur requis. N'invente jamais le

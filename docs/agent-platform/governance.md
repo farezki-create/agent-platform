@@ -21,11 +21,12 @@ Source : `agent-platform/policies/review-policy.yaml`, appliquée par
 | `security-reviewer` | **toujours** |
 | `postgresql-code-review` | `.sql`, `.prisma`… ; `**/migrations/**`, `supabase/**`, dossiers ORM (`models`, `entities`, `repositories`, `prisma`, `drizzle`, `alembic`…), `integrations/supabase/types.ts` ; contenu ajouté/supprimé contenant du SQL, des appels `.from()` / `.rpc()` Supabase, Prisma, `$queryRaw`, `pool.query`… ; imports `@supabase/supabase-js`, `pg`, `prisma`, `drizzle-orm`, `knex`, `sqlalchemy`… ; ajout de ces dépendances |
 | `terraform-iac-reviewer` | `.tf`, `.tfvars`, `.hcl`, `.bicep` ; Dockerfile, compose, k8s, Helm, CloudFormation, CDK, Pulumi, Ansible, Rego ; `scalingo.json`, `Procfile`, `fly.toml`, `vercel.json`, `netlify.toml`, `supabase/config.toml` ; contenu HCL ; imports Pulumi / CDK |
+| `ai-llm-reviewer` | dossiers et fichiers `prompts`, `llm`, `rag`, `*prompt*`, `*embedding*`, `*chatbot*`, `*ollama*`, `*openai*`, `*mistral*`, `*-ai-*` ; contenu modifié contenant un appel HTTP à un fournisseur (OpenAI, Anthropic, Mistral, DeepSeek, Gemini, Groq, Scaleway, Hugging Face…), une route `/v1/chat/completions` ou `/v1/embeddings`, Ollama, un message `role: "system"`, un nom de modèle (`gpt-4o`, `mistral-*`, `deepseek-*`, `llama3`…), une clé `*_API_KEY` d'IA, `max_tokens` / `tool_choice` ; imports `openai`, `@anthropic-ai/sdk`, `ai`, `@ai-sdk/*`, `langchain`, `ollama`, `transformers`… ; ajout de ces dépendances |
 
 Règles :
 
 - **En cas de doute, la revue est déclenchée** : chemins incertains
-  (`db/**`, `infra/**`, `deploy/**`…), diff trop gros
+  (`db/**`, `infra/**`, `deploy/**`, `ai/**`, `*assistant*`…), diff trop gros
   (> `max_diff_bytes`) ou échec de `git diff` ⇒ relecteur(s) ajouté(s), raison
   `uncertain` / `fail-closed`.
 - Fichiers supprimés ou renommés : l'ancien **et** le nouveau chemin sont routés.

@@ -45,6 +45,7 @@ flowchart TB
     SEC["security-reviewer (T5, obligatoire)"]
     PG["postgresql-code-review (T5)"]
     IAC["terraform-iac-reviewer (T5)"]
+    AI["ai-llm-reviewer (T5)"]
     QG["quality-gate.py<br/>(verdict déterministe)"]
   end
   POL --> DI
@@ -54,11 +55,13 @@ flowchart TB
   CR -->|parallèle| SEC
   CR -->|si DB| PG
   CR -->|si IaC| IAC
+  CR -->|si IA / LLM| AI
   SA --> QG
   CR -->|rapports JSON| QG
   SEC --> QG
   PG --> QG
   IAC --> QG
+  AI --> QG
   QG -->|PASS / FAIL / INCOMPLETE| OUT["Rapport Markdown + code de sortie"]
 ```
 
@@ -71,13 +74,16 @@ flowchart TB
   SEC["Tier 5 — security-reviewer<br/>toujours"]
   PG["Tier 5 — postgresql-code-review<br/>si SQL / DB / migrations / ORM"]
   IAC["Tier 5 — terraform-iac-reviewer<br/>si Terraform / IaC"]
+  AI["Tier 5 — ai-llm-reviewer<br/>si appels de modèles / prompts / RAG"]
   MAIN --> CR
   CR --> SEC
   CR --> PG
   CR --> IAC
+  CR --> AI
   MAIN -. "si délégation imbriquée indisponible" .-> SEC
   MAIN -.-> PG
   MAIN -.-> IAC
+  MAIN -.-> AI
 ```
 
 Tous les agents de revue sont en **lecture seule**. L'agent principal ne fait
@@ -97,6 +103,7 @@ sequenceDiagram
   participant S as security-reviewer
   participant P as postgresql-code-review
   participant T as terraform-iac-reviewer
+  participant A as ai-llm-reviewer
   participant QG as quality-gate.py
   Dev->>M: /review [base]
   M->>DI: --base B --head SHA
@@ -108,6 +115,7 @@ sequenceDiagram
     CR->>S: diff + contrat
     CR->>P: si requis
     CR->>T: si requis
+    CR->>A: si requis
   end
   S-->>CR: rapport JSON
   P-->>CR: rapport JSON

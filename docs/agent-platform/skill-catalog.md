@@ -12,6 +12,7 @@ Source : `.agents/skills/<skill>/SKILL.md` (standard Agent Skills). Miroir Claud
 | `security-review` | `security-reviewer` | Revue de sécurité d'un diff ou d'une PR (OWASP Top 10, API Top 10, authz, secrets, injections, données personnelles et de santé, supply chain). |
 | `postgresql-code-review` | `postgresql-code-review` | Revue PostgreSQL/Supabase : requêtes, index, N+1, transactions, verrous, contraintes, RLS, requêtes paramétrées, migrations sûres et réversibles. |
 | `terraform-iac-review` | `terraform-iac-reviewer` | Revue Terraform et Infrastructure as Code (HCL, Dockerfile, compose, Kubernetes/Helm, manifestes PaaS) : modules, providers, state, IAM, réseau, chiffrement, secrets, HA, coûts, destructions. |
+| `ai-llm-review` | `ai-llm-reviewer` | Revue du code qui utilise des modèles d'IA (LLM, vision, transcription, embeddings, RAG, agents) : injection de prompt, données de santé envoyées aux fournisseurs, sorties non validées, agentivité, traçabilité, supervision humaine, coûts, preuves AI Act. |
 
 ## frontend
 
@@ -47,10 +48,10 @@ Source : `.agents/skills/<skill>/SKILL.md` (standard Agent Skills). Miroir Claud
 | `git-workflow` | `code-reviewer` | Bonnes pratiques Git : périmètre d'une revue (base, merge-base, SHA), branches, commits atomiques et conventionnels, PR, historique propre. |
 | `clean-code` | `code-reviewer` | Lisibilité et maintenabilité : nommage, fonctions courtes, responsabilité unique, duplication, complexité, gestion d'erreurs explicite, code mort. |
 | `software-architecture` | `code-reviewer` | Architecture logicielle : séparation des responsabilités, couches et dépendances, SOLID, frontières de modules, contrats, décisions (ADR). |
-| `secure-coding` | `security-reviewer`, `postgresql-code-review` | Règles de codage sécurisé applicables à l'écriture et à la revue : validation d'entrée, encodage de sortie, requêtes paramétrées, gestion des secrets, authz serveur, journalisation sûre. |
+| `secure-coding` | `security-reviewer`, `postgresql-code-review`, `ai-llm-reviewer` | Règles de codage sécurisé applicables à l'écriture et à la revue : validation d'entrée, encodage de sortie, requêtes paramétrées, gestion des secrets, authz serveur, journalisation sûre. |
 | `testing-strategy` | `code-reviewer` | Stratégie de tests : pyramide (unitaires, intégration, e2e), couverture des comportements modifiés, tests de sécurité/RLS, tests de migration, non-régression. |
 | `documentation` | `code-reviewer` | Documentation technique utile et à jour : README, guides, ADR, documentation d'API, commentaires expliquant le pourquoi, changelog. |
-| `observability` | `code-reviewer` | Observabilité : logs structurés sans donnée sensible, métriques, traces, suivi d'erreurs (Sentry), alertes, journaux d'audit. |
+| `observability` | `code-reviewer`, `ai-llm-reviewer` | Observabilité : logs structurés sans donnée sensible, métriques, traces, suivi d'erreurs (Sentry), alertes, journaux d'audit. |
 | `performance-analysis` | `code-reviewer`, `postgresql-code-review` | Analyse de performance : requêtes et index, N+1, rendu React, taille de bundle, Web Vitals, cache, coûts d'exécution. |
 
 ## workflow
@@ -58,7 +59,8 @@ Source : `.agents/skills/<skill>/SKILL.md` (standard Agent Skills). Miroir Claud
 | Skill | Utilisé par | Description |
 |---|---|---|
 | `review` | — | Review the current changes with automatic routing (code + mandatory security + impacted specialists) and apply the Quality Gate. |
-| `review-full` | — | Run ALL reviews (code, security, PostgreSQL, Terraform/IaC) even when their domains are not detected, then apply the Quality Gate. |
+| `review-full` | — | Run ALL reviews (code, security, PostgreSQL, Terraform/IaC, AI/LLM) even when their domains are not detected, then apply the Quality Gate. |
 | `review-security` | — | Run only the mandatory security review on the current changes and validate its report. |
 | `review-postgresql` | — | Run only the PostgreSQL / database review on the current changes and validate its report. |
 | `review-terraform` | — | Run only the Terraform / IaC review on the current changes and validate its report. |
+| `review-ai` | — | Run only the AI / LLM review (prompts, model calls, data sent to providers, AI Act evidence) on the current changes and validate its report. |

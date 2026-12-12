@@ -1,6 +1,6 @@
 ---
 name: review-full
-description: "Run ALL reviews (code, security, PostgreSQL, Terraform/IaC) even when their domains are not detected, then apply the Quality Gate."
+description: "Run ALL reviews (code, security, PostgreSQL, Terraform/IaC, AI/LLM) even when their domains are not detected, then apply the Quality Gate."
 disable-model-invocation: true
 argument-hint: "[base-ref]"
 ---
@@ -8,7 +8,7 @@ argument-hint: "[base-ref]"
 
 # /review-full
 
-Run ALL reviews (code, security, PostgreSQL, Terraform/IaC) even when their domains are not detected, then apply the Quality Gate.
+Run ALL reviews (code, security, PostgreSQL, Terraform/IaC, AI/LLM) even when their domains are not detected, then apply the Quality Gate.
 
 Argument optionnel : `$ARGUMENTS` = référence de base (branche, tag ou SHA).
 Tu es l'**agent principal** : tu orchestres, tu persistes les rapports et tu
@@ -29,7 +29,7 @@ et tu ne corriges aucune anomalie dans ce workflow.
    `python3 agent-platform/scripts/run-static-analysis.py --base <BASE> --head <SHA> --out .agent-reports/static-analysis.json`
 5. Revues : invoque le sous-agent `code-reviewer` avec SHA, base et contenu de
    `impact.json`. Il délègue en parallèle aux relecteurs requis
-   (`security-reviewer`, `postgresql-code-review`, `terraform-iac-reviewer`) et renvoie
+   (`security-reviewer`, `postgresql-code-review`, `terraform-iac-reviewer`, `ai-llm-reviewer`) et renvoie
    `{"reports": [...]}`. Si ton harnais ne permet pas la délégation imbriquée,
    lance toi-même, **en parallèle**, `code-reviewer` et chaque autre relecteur de
    `required_agents`, puis assemble leurs rapports dans l'enveloppe.

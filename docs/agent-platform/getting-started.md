@@ -37,7 +37,7 @@ Utilisation, dans n'importe quel dépôt Git :
 |---|---|
 | `/agent-platform:review [base]` | revue avec routage automatique + Quality Gate |
 | `/agent-platform:review-full [base]` | toutes les revues |
-| `/agent-platform:review-security`, `…:review-postgresql`, `…:review-terraform` | une revue ciblée (sans verdict de merge) |
+| `/agent-platform:review-security`, `…:review-postgresql`, `…:review-terraform`, `…:review-ai` | une revue ciblée (sans verdict de merge) |
 | `@agent-agent-platform:security-reviewer` | appeler un relecteur directement |
 
 Fonctionnement :
@@ -105,7 +105,7 @@ Puis relire et committer les fichiers ajoutés via une PR normale.
    `readonly: true`), les règles `.cursor/rules/*.mdc` et les skills de
    `.agents/skills/` sont découverts automatiquement.
 2. Dans le chat Agent, taper `/review` (ou `/review-full`, `/review-security`,
-   `/review-postgresql`, `/review-terraform`). Ces commandes sont des **skills**
+   `/review-postgresql`, `/review-terraform`, `/review-ai`). Ces commandes sont des **skills**
    (`disable-model-invocation: true`) ; des fichiers `.cursor/commands/*.md`
    équivalents sont aussi générés pour les versions qui les lisent encore.
 3. L'agent principal :
@@ -138,6 +138,7 @@ sous-agents Tier 5. Le Quality Gate est identique dans les deux cas.
 | `/review-security [base]` | security-reviewer seul : rapport validé, **pas** de verdict de merge (seuls `/review`, `/review-full` et la CI appliquent le Quality Gate) |
 | `/review-postgresql [base]` | postgresql-code-review seul (même règle) |
 | `/review-terraform [base]` | terraform-iac-reviewer seul (même règle) |
+| `/review-ai [base]` | ai-llm-reviewer seul (même règle) : prompts, appels de modèles, données envoyées aux fournisseurs, preuves techniques AI Act |
 
 Scripts utiles en direct :
 

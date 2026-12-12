@@ -30,7 +30,7 @@ et tu ne corriges aucune anomalie dans ce workflow.
    `python3 agent-platform/scripts/run-static-analysis.py --base <BASE> --head <SHA> --out .agent-reports/static-analysis.json`
 5. Revues : invoque le sous-agent `code-reviewer` avec SHA, base et contenu de
    `impact.json`. Il délègue en parallèle aux relecteurs requis
-   (`security-reviewer`, `postgresql-code-review`, `terraform-iac-reviewer`) et renvoie
+   (`security-reviewer`, `postgresql-code-review`, `terraform-iac-reviewer`, `ai-llm-reviewer`) et renvoie
    `{"reports": [...]}`. Si ton harnais ne permet pas la délégation imbriquée,
    lance toi-même, **en parallèle**, `code-reviewer` et chaque autre relecteur de
    `required_agents`, puis assemble leurs rapports dans l'enveloppe.

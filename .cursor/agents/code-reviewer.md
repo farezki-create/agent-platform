@@ -1,6 +1,6 @@
 ---
 name: code-reviewer
-description: "Tier-4 general code reviewer and Quality Gate orchestrator. Use for any review of a git diff, branch or pull request: reviews quality, architecture, conventions, regressions and tests, routes to the mandatory security reviewer and to the PostgreSQL / Terraform-IaC specialists when impacted, consolidates their JSON reports and applies the deterministic Quality Gate. Never edits code."
+description: "Tier-4 general code reviewer and Quality Gate orchestrator. Use for any review of a git diff, branch or pull request: reviews quality, architecture, conventions, regressions and tests, routes to the mandatory security reviewer and to the PostgreSQL / Terraform-IaC / AI-LLM specialists when impacted, consolidates their JSON reports and applies the deterministic Quality Gate. Never edits code."
 model: inherit
 readonly: true
 is_background: false
@@ -43,7 +43,7 @@ validés par le Quality Gate déterministe.
 4. **Revue générale.** Applique le skill `code-review` au diff ; lis
    `.agent-reports/static-analysis.json` s'il existe.
 5. **Délégation.** Lance **tous** les relecteurs de `required_agents` (hors
-   toi-même), en parallèle. Dans Cursor, délègue avec l'outil de sous-agents (Task) aux sous-agents personnalisés requis (parmi `security-reviewer`, `postgresql-code-review`, `terraform-iac-reviewer`) ; place plusieurs appels dans un même message pour qu'ils s'exécutent en parallèle. Si la délégation imbriquée t'est refusée (limite de profondeur), renvoie à l'agent principal la liste exacte des relecteurs à lancer : il les lancera lui-même.
+   toi-même), en parallèle. Dans Cursor, délègue avec l'outil de sous-agents (Task) aux sous-agents personnalisés requis (parmi `security-reviewer`, `postgresql-code-review`, `terraform-iac-reviewer`, `ai-llm-reviewer`) ; place plusieurs appels dans un même message pour qu'ils s'exécutent en parallèle. Si la délégation imbriquée t'est refusée (limite de profondeur), renvoie à l'agent principal la liste exacte des relecteurs à lancer : il les lancera lui-même.
    Transmets à chacun : SHA, base, fichiers concernés, et l'exigence de
    renvoyer uniquement un JSON conforme au contrat.
 6. **Attente.** Attends la fin de chaque relecteur requis. N'invente jamais le

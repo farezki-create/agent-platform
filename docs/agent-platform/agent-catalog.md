@@ -8,10 +8,11 @@
 | `security-reviewer` | 5 | specialist | toujours | `reviewer` | `security-review`, `secure-coding`, `infra-security` |
 | `postgresql-code-review` | 5 | specialist | si domaine `database` impacté | `reviewer` | `postgresql-code-review`, `performance-analysis`, `secure-coding` |
 | `terraform-iac-reviewer` | 5 | specialist | si domaine `infrastructure` impacté | `reviewer` | `terraform-iac-review`, `infra-terraform`, `infra-security` |
+| `ai-llm-reviewer` | 5 | specialist | si domaine `ai` impacté | `reviewer` | `ai-llm-review`, `secure-coding`, `observability` |
 
 ## `code-reviewer`
 
-Tier-4 general code reviewer and Quality Gate orchestrator. Use for any review of a git diff, branch or pull request: reviews quality, architecture, conventions, regressions and tests, routes to the mandatory security reviewer and to the PostgreSQL / Terraform-IaC specialists when impacted, consolidates their JSON reports and applies the deterministic Quality Gate. Never edits code.
+Tier-4 general code reviewer and Quality Gate orchestrator. Use for any review of a git diff, branch or pull request: reviews quality, architecture, conventions, regressions and tests, routes to the mandatory security reviewer and to the PostgreSQL / Terraform-IaC / AI-LLM specialists when impacted, consolidates their JSON reports and applies the deterministic Quality Gate. Never edits code.
 
 - Instructions : `agent-platform/registry/agents/code-reviewer.md`
 - Préfixe des anomalies : `CR-NNN`
@@ -40,3 +41,11 @@ Tier-5 Terraform / Infrastructure-as-Code reviewer. Use when a change touches Te
 - Instructions : `agent-platform/registry/agents/terraform-iac-reviewer.md`
 - Préfixe des anomalies : `IAC-NNN`
 - Fichiers générés : `.cursor/agents/terraform-iac-reviewer.md`, `.claude/agents/terraform-iac-reviewer.md`, `.codex/agents/terraform-iac-reviewer.toml`, `.github/agents/terraform-iac-reviewer.agent.md`, `.opencode/agents/terraform-iac-reviewer.md`
+
+## `ai-llm-reviewer`
+
+Tier-5 AI / LLM reviewer. Use when a change touches code that calls a language, vision, speech or embedding model (OpenAI, Mistral, DeepSeek, Anthropic, Gemini, Ollama, Hugging Face...), prompts, RAG, agents or tool calling: OWASP LLM Top 10 (prompt injection, insecure output handling, excessive agency, sensitive data disclosure), personal and health data sent to model providers (GDPR, HDS, hosting outside the EU), traceability and logging, human oversight, transparency to users, robustness, cost and EU AI Act technical evidence. Read-only; never calls a model API.
+
+- Instructions : `agent-platform/registry/agents/ai-llm-reviewer.md`
+- Préfixe des anomalies : `AI-NNN`
+- Fichiers générés : `.cursor/agents/ai-llm-reviewer.md`, `.claude/agents/ai-llm-reviewer.md`, `.codex/agents/ai-llm-reviewer.toml`, `.github/agents/ai-llm-reviewer.agent.md`, `.opencode/agents/ai-llm-reviewer.md`

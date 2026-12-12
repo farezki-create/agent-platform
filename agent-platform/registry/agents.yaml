@@ -3,7 +3,7 @@
 version: 1
 # Plugin version (plugin/.claude-plugin/plugin.json). Bump it on every change:
 # Claude Code keeps users on a version until it changes.
-platform_version: "1.0.0"
+platform_version: "1.1.0"
 
 # Abstract model profiles, mapped to each harness's native setting.
 # `inherit` / omitted means: use the model selected by the user.
@@ -32,11 +32,11 @@ agents:
       Tier-4 general code reviewer and Quality Gate orchestrator. Use for any
       review of a git diff, branch or pull request: reviews quality,
       architecture, conventions, regressions and tests, routes to the
-      mandatory security reviewer and to the PostgreSQL / Terraform-IaC
-      specialists when impacted, consolidates their JSON reports and applies
+      mandatory security reviewer and to the PostgreSQL / Terraform-IaC /
+      AI-LLM specialists when impacted, consolidates their JSON reports and applies
       the deterministic Quality Gate. Never edits code.
     skills: [code-review, clean-code, software-architecture, testing-strategy, git-workflow, documentation, observability, performance-analysis]
-    delegates_to: [security-reviewer, postgresql-code-review, terraform-iac-reviewer]
+    delegates_to: [security-reviewer, postgresql-code-review, terraform-iac-reviewer, ai-llm-reviewer]
     instructions: agents/code-reviewer.md
 
   - id: security-reviewer
@@ -87,6 +87,25 @@ agents:
     skills: [terraform-iac-review, infra-terraform, infra-security]
     instructions: agents/terraform-iac-reviewer.md
 
+  - id: ai-llm-reviewer
+    tier: 5
+    role: specialist
+    permission_profile: reviewer
+    model_profile: reasoning-high
+    finding_prefix: AI
+    description: >-
+      Tier-5 AI / LLM reviewer. Use when a change touches code that calls a
+      language, vision, speech or embedding model (OpenAI, Mistral, DeepSeek,
+      Anthropic, Gemini, Ollama, Hugging Face...), prompts, RAG, agents or
+      tool calling: OWASP LLM Top 10 (prompt injection, insecure output
+      handling, excessive agency, sensitive data disclosure), personal and
+      health data sent to model providers (GDPR, HDS, hosting outside the
+      EU), traceability and logging, human oversight, transparency to users,
+      robustness, cost and EU AI Act technical evidence. Read-only; never
+      calls a model API.
+    skills: [ai-llm-review, secure-coding, observability]
+    instructions: agents/ai-llm-reviewer.md
+
 # Invocable workflows (slash commands). Rendered as skills with
 # disable-model-invocation (all harnesses) and as native command files
 # where the harness has them (Cursor legacy commands, OpenCode).
@@ -95,7 +114,7 @@ commands:
     description: Review the current changes with automatic routing (code + mandatory security + impacted specialists) and apply the Quality Gate.
     mode: auto
   - id: review-full
-    description: Run ALL reviews (code, security, PostgreSQL, Terraform/IaC) even when their domains are not detected, then apply the Quality Gate.
+    description: Run ALL reviews (code, security, PostgreSQL, Terraform/IaC, AI/LLM) even when their domains are not detected, then apply the Quality Gate.
     mode: full
   - id: review-security
     description: Run only the mandatory security review on the current changes and validate its report.
@@ -109,3 +128,7 @@ commands:
     description: Run only the Terraform / IaC review on the current changes and validate its report.
     mode: single
     agent: terraform-iac-reviewer
+  - id: review-ai
+    description: Run only the AI / LLM review (prompts, model calls, data sent to providers, AI Act evidence) on the current changes and validate its report.
+    mode: single
+    agent: ai-llm-reviewer

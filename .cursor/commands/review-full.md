@@ -2,6 +2,6 @@
 
 # /review-full
 
-Run ALL reviews (code, security, PostgreSQL, Terraform/IaC) even when their domains are not detected, then apply the Quality Gate.
+Run ALL reviews (code, security, PostgreSQL, Terraform/IaC, AI/LLM) even when their domains are not detected, then apply the Quality Gate.
 
 Suis exactement les étapes du skill `review-full` (`.agents/skills/review-full/SKILL.md`). Référence de base éventuelle : les arguments fournis.
