@@ -97,6 +97,7 @@ RX_RENAME = re.compile(rf"(?i)\balter\s+table\s+(?:if\s+exists\s+)?(?:only\s+)?{
 RX_SCHEMA = re.compile(rf"(?i)\balter\s+table\s+(?:if\s+exists\s+)?(?:only\s+)?{_NAME}\s+set\s+schema\s+({_ID})")
 RX_RLS = re.compile(rf"(?i)\balter\s+table\s+(?:if\s+exists\s+)?(?:only\s+)?{_NAME}\s(?:[^;]*?[\s,])??(enable|disable)\s+row\s+level\s+security")
 RX_POLICY = re.compile(rf"(?i)\b(create|drop)\s+policy\s+(?:if\s+exists\s+)?({_ID})\s+on\s+{_NAME}")
+RX_POLICY_RENAME = re.compile(rf"(?i)\balter\s+policy\s+({_ID})\s+on\s+{_NAME}\s+rename\s+to\s+({_ID})")
 RX_SECDEF = re.compile(r"(?i)\bsecurity\s+definer\b")
 RX_ENV = [re.compile(r"\bprocess\.env\.([A-Z][A-Z0-9_]{2,})"),
           re.compile(r"\bimport\.meta\.env\.([A-Z][A-Z0-9_]{2,})"),
@@ -537,6 +538,8 @@ def sql_events(text: str) -> list[tuple[int, str, str, str]]:
     ev += [(m.start(), "rename", t := _ident(m.group(1)), f"{_bare(m.group(2))}.{t.partition('.')[2]}") for m in RX_SCHEMA.finditer(text)]
     ev += [(m.start(), f"rls-{m.group(2).lower()}", _ident(m.group(1)), "") for m in RX_RLS.finditer(text)]
     ev += [(m.start(), f"policy-{m.group(1).lower()}", _ident(m.group(3)), _bare(m.group(2))) for m in RX_POLICY.finditer(text)]
+    ev += [(m.start() + n, f"policy-{do}", _ident(m.group(2)), _bare(m.group(name)))
+           for m in RX_POLICY_RENAME.finditer(text) for n, (do, name) in enumerate((("drop", 1), ("create", 3)))]
     return sorted(ev)
 
 

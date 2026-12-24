@@ -282,7 +282,7 @@ class Repo:
             raise Refused(f"cannot be read ({exc.strerror})") from None
 
     def commit(self, ref: str) -> str:
-        if not _REF.fullmatch(ref) or ".." in ref:
+        if not _REF.fullmatch(ref) or ".." in ref or "{/" in ref:  # {/text} searches the messages, not masked
             raise Refused(f"{clean(ref)[:80]!r} is not the name of one commit")
         sha = self.git("rev-parse", "--verify", "--quiet", "--end-of-options", ref + "^{commit}", check=False).strip()
         if not sha:

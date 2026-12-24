@@ -223,7 +223,7 @@ class SearchAndHistory(ReadCase):
         self.assertIn("     1 +# demo", self.ok("show", "HEAD~2"))  # first commit
         self.assertEqual(len(self.ok("log", "--path", "src/a.ts").splitlines()), 2)
         self.assertTrue(self.ok("commit", "HEAD", "--base", self.first).startswith(f"{self.second}\ncommon ancestor: {self.first}\n"))
-        for bad in ("--output=x", "HEAD..HEAD~1", "nothing", "HEAD:src/a.ts", ":/first", "-1"):
+        for bad in ("--output=x", "HEAD..HEAD~1", "nothing", "HEAD:src/a.ts", ":/first", "HEAD^{/first}", "-1"):
             self.assertNotEqual(self.read("show", bad).returncode, 0, bad)
 
     def test_diff_leaves_out_what_the_base_received_since(self):

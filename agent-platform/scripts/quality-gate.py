@@ -42,10 +42,8 @@ def fingerprint(f: dict) -> str:
 
 
 def sha_match(a: str, b: str) -> bool:
-    """Same commit: the shorter SHA (>= 7 chars) is a prefix of the longer."""
-    a, b = a.lower(), b.lower()
-    short, long_ = sorted((a, b), key=len)
-    return len(short) >= 7 and long_.startswith(short)
+    """Same commit, by its full name: a short one can be chosen to fit another commit."""
+    return a.lower() == b.lower()
 
 
 def _load_exceptions(path: Path, today: dt.date) -> tuple[dict[str, dict], list[str]]:

@@ -26,7 +26,7 @@ agent-platform/
 | `run-project-checks.py` | audit : lint, types, tests et build du projet (exécute son code : agent principal seulement) |
 | `live-evidence.py` | audit `live` : opérations autorisées, sonde HTTP, contrôle et nettoyage des preuves |
 | `audit-report.py` | audit : notes par domaine, priorités, complétude, comparaison (sans LLM) |
-| `generate-agents.py` | génère les configurations des 5 harnais, commandes et catalogues |
+| `generate-agents.py` | génère les configurations des 4 harnais, commandes et catalogues |
 | `sync-skills.py` | miroir `.agents/skills` → `.claude/skills` |
 | `validate-agents.py` | cohérence du registre, des politiques, des skills, lecture seule, dérive |
 | `repo-read.py` | seul outil de lecture des relecteurs : fichiers, recherche, différences, historique, sans les secrets |

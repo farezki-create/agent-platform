@@ -1,7 +1,5 @@
 """Multi-harness generation: idempotence, dry-run, customisation safety,
 read-only restrictions of every generated review agent."""
-import fnmatch
-import re
 import shutil
 import tempfile
 import tomllib
@@ -11,7 +9,6 @@ from pathlib import Path
 from helpers import SCRIPTS, SRC, aplib, git, run
 
 GEN = str(SCRIPTS / "generate-agents.py")
-READER_EXAMPLES = aplib.load_script("generate-agents").READER_EXAMPLES
 SYNC = str(SCRIPTS / "sync-skills.py")
 AGENTS = ["code-reviewer", "security-reviewer", "postgresql-code-review", "terraform-iac-reviewer", "ai-llm-reviewer",
           "saas-product-reviewer", "privacy-reviewer", "reliability-reviewer", "performance-reviewer",
@@ -91,6 +88,7 @@ class Generation(unittest.TestCase):
         mine.write_text("mine\n")
         self.gen()
         self.assertEqual((ours.exists(), edited.exists(), mine.exists()), (False, True, True))
+        self.assertEqual(self.gen("--check").returncode, 0)
 
     def test_registry_change_propagates_to_all_harnesses(self):
         self.gen()

@@ -113,9 +113,10 @@
             "type": "array", "description": "Full text of the merged duplicates.",
             "items": {
               "type": "object", "additionalProperties": false,
-              "required": ["title", "severity", "category", "evidence", "impact", "recommendation"],
+              "required": ["title", "severity", "category", "file", "line", "evidence", "impact", "recommendation"],
               "properties": {
                 "title": {"type": "string"}, "severity": {"type": "string"}, "category": {"type": "string"},
+                "file": {"type": ["string", "null"]}, "line": {"type": ["integer", "null"]},
                 "evidence": {"type": "string"}, "impact": {"type": "string"}, "recommendation": {"type": "string"}
               }
             }

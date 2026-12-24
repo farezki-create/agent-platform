@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import argparse
 import re
+import subprocess
 import sys
 from pathlib import Path
 
@@ -111,21 +112,35 @@ def collect_git_changes(root: Path, base: str | None, head: str | None,
     return changes, notes
 
 
-def withhold(root: Path, changes: list[dict], head: str | None) -> list[str]:
-    """Changed files that repo-read.py does not open in a review: secrets, data. Their lines are not analysed
-    either (a rule of the repository could quote them); they are named, so that a person reads them."""
-    unread = []
-    for ch in changes:
-        size = 0
-        if ch["status"] != "deleted" and ch["path"].lower().endswith((".json", ".xml")):  # the only ones judged by their size
-            if head:
-                size = int(aplib.git(root, "cat-file", "-s", f"{head}:{ch['path']}", check=False).strip() or 0)
-            elif (root / ch["path"]).is_file():
-                size = (root / ch["path"]).stat().st_size
-        if any(aplib.is_secret_file(p) or aplib.is_data(p, size) for p in (ch["path"], ch.get("old_path")) if p):
+def _sizes(root: Path, names: list[str]) -> list[int]:
+    """Sizes of `commit:path` objects (0 when absent)."""
+    p = subprocess.run(["git", "-C", str(root), "cat-file", "--batch-check=%(objectsize)"], env=aplib.git_env(root),
+                       input="".join(f"{n}\n" for n in names), capture_output=True, text=True, check=False)
+    return [int(line) if line.isdigit() else 0 for line in p.stdout.splitlines()]
+
+
+def withhold(root: Path, changes: list[dict], base: str | None, head: str | None) -> list[str]:
+    """Changed files that repo-read.py does not open in a review: secrets, data, too large. Their lines are not
+    analysed either (a rule of the repository could quote them); they are named, so that a person reads them.
+    The values that look like a secret in the other files are masked, for the same reason."""
+    before = aplib.git(root, "merge-base", base, head, check=False).strip() if base and head else base or "HEAD"
+    odd = [ch for ch in changes if "\n" in f"{ch['path']}{ch.get('old_path')}"]  # git reads one name per line
+    plain = [ch for ch in changes if ch not in odd]
+    old = _sizes(root, [f"{before}:{ch.get('old_path') or ch['path']}" for ch in plain])
+    new = _sizes(root, [f"{head}:{ch['path']}" for ch in plain]) if head else [
+        (root / ch["path"]).stat().st_size if (root / ch["path"]).is_file() else 0 for ch in plain]
+    reader = aplib.load_script("repo-read")
+    masks, unread = reader.Masks(), [ch["path"] for ch in odd]
+    for ch in odd:
+        ch["added"], ch["removed"] = [], []
+    for ch, *sizes in zip(plain, old, new):
+        size = max(sizes)
+        if size > reader.MAX_BYTES or any(aplib.is_secret_file(p) or aplib.is_data(p, size) for p in (ch["path"], ch.get("old_path")) if p):
             ch["added"], ch["removed"] = [], []
             if ch["status"] != "deleted":
                 unread.append(ch["path"])
+        for side in ("added", "removed"):
+            ch[side] = masks.apply(ch["path"], "\n".join(ch[side])).split("\n") if ch[side] else []
     return sorted(unread)
 
 
@@ -271,7 +286,7 @@ def main(argv: list[str] | None = None) -> int:
         commit = args.commit or aplib.head_sha(root, args.head or "HEAD")
         mode = "staged" if args.staged else ("range" if args.base else "worktree")
 
-    unread = [] if mode in ("changes-json", "repo") else withhold(root, changes, args.head)
+    unread = [] if mode in ("changes-json", "repo") else withhold(root, changes, args.base, args.head)
     routed = route(changes, policy, full=args.full,
                    extra_agents=args.extra_agent, notes=notes)
     result = {

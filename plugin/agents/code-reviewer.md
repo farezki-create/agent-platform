@@ -93,7 +93,8 @@ Profil `orchestrator` : lecture seule, aucun accès réseau, délégation autori
 Tu lis le dépôt avec **un seul outil**, lancé par le shell ; toute autre commande et tout autre outil de lecture te sont interdits, même s'ils sont disponibles :
 
 ```
-python3 "${CLAUDE_PLUGIN_ROOT}/scripts/repo-read.py" commit HEAD --base origin/main                 # SHA complet, ancêtre commun, changements non commités
+python3 "${CLAUDE_PLUGIN_ROOT}/scripts/repo-read.py" commit HEAD                                    # SHA complet, changements non commités
+python3 "${CLAUDE_PLUGIN_ROOT}/scripts/repo-read.py" commit HEAD --base <BASE>                      # revue d'une branche : et l'ancêtre commun
 python3 "${CLAUDE_PLUGIN_ROOT}/scripts/repo-read.py" diff <BASE> <SHA> --names                      # fichiers modifiés
 python3 "${CLAUDE_PLUGIN_ROOT}/scripts/repo-read.py" diff <BASE> <SHA> src/api                      # modifications (dossiers ou fichiers au choix)
 python3 "${CLAUDE_PLUGIN_ROOT}/scripts/repo-read.py" read src/api/users.ts --lines 40-120           # lignes numérotées ; --commit <SHA> : autre version

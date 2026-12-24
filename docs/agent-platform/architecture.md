@@ -86,7 +86,7 @@ flowchart TB
 ```
 
 Tous les agents de revue sont en **lecture seule**. L'agent principal ne fait
-qu'écrire les rapports **tels quels** (`save-reports.py`) et exécuter les
+qu'écrire les rapports sans les corriger (`save-reports.py`, qui masque seulement les secrets de forme connue) et exécuter les
 scripts déterministes.
 
 ## Séquence d'une revue `/review`
@@ -120,7 +120,7 @@ sequenceDiagram
   P-->>CR: rapport JSON
   T-->>CR: rapport JSON
   CR-->>M: {"reports": [...]}
-  M->>M: save-reports.py (tels quels)
+  M->>M: save-reports.py (secrets masqués, rien d’autre)
   M->>QG: --reports --commit SHA --base B
   QG->>DI: recalcul indépendant de l'impact
   QG-->>M: verdict + quality-gate.md + code de sortie
@@ -154,7 +154,7 @@ flowchart LR
 | Règles | relecteurs, politiques et motifs de secrets viennent de la plateforme, jamais du dépôt audité ; ses exceptions ne s'appliquent qu'à la demande de l'utilisateur |
 | Rapports | l'agent et le lot attendus sont donnés par l'agent principal, pas par la réponse ; même schéma strict que les revues ; mauvais commit ou format invalide = lot non lu |
 | Notes | calculées par le script (`audit-policy.yaml#scoring`), jamais par un LLM ; un CRITICAL confirmé plafonne la lettre de la note globale (pas un CRITICAL « à vérifier », ni les points) |
-| Doublons | l'agent principal propose, le script vérifie : un fichier, relecteurs différents. Deux relecteurs sur la même ligne et dans la même catégorie : regroupés par le script. Le rapport donne le nombre de chaque sorte ; le constat le plus grave parle pour le groupe, tous les titres sont affichés |
+| Doublons | l'agent principal propose, le script vérifie : même fichier ou même catégorie, relecteurs différents. Même ligne, même catégorie et même CWE : regroupés par le script. Le rapport donne le nombre de chaque sorte ; le constat le plus grave parle pour le groupe, dont le contenu est listé |
 | Application en service | relevés par l'agent principal seulement, après confirmation ; SQL limité à une liste de tables système et de fonctions (`aplib.readonly_sql_errors`) ; connecteur déclaré en lecture seule par l'utilisateur exigé pour chaque source ; toute preuve non vérifiable est supprimée avant la lecture |
 
 ## Quality Gate
@@ -198,6 +198,8 @@ concaténation) et une migration `DROP COLUMN`.
 | Essai | Résultat |
 |---|---|
 | Hook : un relecteur tente `touch pwned.txt`, la session principale `touch main-ok.txt` | relecteur bloqué par `agent-platform guard`, fichier non créé ; session principale non affectée |
+| `/agent-platform:audit` sur une petite application fictive (17 fichiers lus, 29 défauts connus ; Claude Code 2.1.358) | les 10 relecteurs terminent ; les 29 défauts sont dans leurs rapports ; clé, `.env` et CSV jamais donnés au modèle ; consigne piégée du README signalée. Un seul essai : il ne mesure pas un vrai projet |
+| Relecteur lancé avec les options de la CI dans un dépôt qui a ses réglages et son `CLAUDE.md` | garde-fou actif, hook du projet non exécuté, consigne du `CLAUDE.md` non suivie |
 | `/agent-platform:review main` (1ʳᵉ exécution) | routage correct (code + sécurité + PostgreSQL), 3 sous-agents réellement exécutés, injection trouvée ; 2 rapports rejetés par le gate (champ obligatoire manquant) ⇒ correction : squelette complet + relance unique d'un relecteur au rapport invalide |
 | `/agent-platform:review main` (après correction) | 3 rapports valides, verdict **FAIL** (CRITICAL injection SQL, HIGH migration destructive), aucun fichier du dépôt modifié ; ≈ 3 min 20 s, ≈ 1,15 $ |
 

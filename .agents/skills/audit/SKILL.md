@@ -111,11 +111,13 @@ tu ne corriges aucune anomalie dans ce workflow. `D` = `.agent-reports/audit`.
    rapport déjà valide). Jamais de correction à la main.
 8. Doublons : les relecteurs travaillent en parallèle et décrivent parfois le même
    défaut. `python3 agent-platform/scripts/audit-report.py --dir .agent-reports/audit --list` affiche les
-   constats. Regroupe seulement ceux qui ont **la même cause et la même
-   correction**, dans `D/duplicates.json` :
+   constats, triés par fichier et par ligne. Regroupe ceux qui ont **la même cause et la même
+   correction**, même s'ils sont décrits dans deux fichiers, et seulement ceux-là : deux défauts
+   sur une même ligne (un index absent et un type mal choisi) restent séparés. Écris les groupes dans `D/duplicates.json` :
    `{"groups": [["code-reviewer#1:CR-001", "saas-product-reviewer#1:SAAS-003"]]}`.
-   Dans le doute, ne regroupe pas. Le script refuse un groupe qui mélange deux
-   fichiers ou deux constats du même relecteur, et garde la sévérité la plus haute.
+   Dans le doute, ne regroupe pas. Le script refuse un groupe qui n'a ni le
+   même fichier ni la même catégorie, ou qui a deux constats du même relecteur, et garde la
+   sévérité la plus haute.
    Rapport (déterministe, fait foi) :
    `python3 agent-platform/scripts/audit-report.py --dir .agent-reports/audit --harness "<outil>" --model "<modèle des relecteurs>"`
    (écris `inconnu` si tu ne le sais pas avec certitude ; `--repository-exceptions`

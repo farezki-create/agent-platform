@@ -66,10 +66,11 @@ Le garde-fou reconnaît un relecteur à son type d'agent. Un agent général à 
 instructions d'un relecteur garde tous ses outils : les commandes l'interdisent, mais rien ne le
 vérifie et le rapport ne peut pas le montrer.
 
-En CI, les instructions des relecteurs viennent de la base et non de la branche relue, et Claude Code
-est lancé sans les réglages, le `CLAUDE.md` ni les serveurs MCP du projet si sa version a ces options (non
-vérifié avec un vrai modèle). Les scripts viennent toujours de la branche : protégez `agent-platform/` et
-`.github/workflows/` par CODEOWNERS.
+En CI, les instructions des relecteurs viennent de la base et non de la branche relue ; ils ont la consigne d'y
+lire aussi leurs skills. Claude Code est lancé sans les réglages, le `CLAUDE.md` ni les serveurs MCP du projet ;
+une version qui n'a pas ces options n'est pas lancée. Avec Codex, rien de tel : il peut charger l'`AGENTS.md` de
+la branche. Les scripts viennent toujours de la branche : protégez `agent-platform/`, `.claude/`, `.agents/`,
+`AGENTS.md` et `.github/workflows/` par CODEOWNERS.
 
 Les analyseurs (Semgrep, Trivy, Squawk…) chargent la configuration du dépôt analysé ou
 vont sur le réseau : l'agent principal les lance avec `run-static-analysis.py`, sans les

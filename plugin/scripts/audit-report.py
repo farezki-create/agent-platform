@@ -22,11 +22,11 @@ What a model cannot influence:
 - duplicates: reviewers work in parallel and may describe one defect several
   times. The main agent may group them in <dir>/duplicates.json
   ({"groups": [["code-reviewer#1:CR-001", "saas-product-reviewer#1:SAAS-003"]]},
-  names given by --list). A group is accepted only between different sources
-  and on one file; the most severe finding speaks for the group, whole, and
-  every title is listed, so grouping can neither lower a severity nor hide a
-  finding. It does raise the score, since a group counts once: the report says
-  how many findings the main agent grouped.
+  names given by --list). A group is accepted only between different reviewers,
+  on one file or in one category; the most severe finding speaks for the group,
+  and the report lists what every group holds, so grouping can neither lower a
+  severity nor hide a finding. It does raise the score, since a group counts
+  once: the report says how many findings the main agent grouped.
 
 Exit code 0 when the report is written (an audit is not a merge gate);
 with --strict, 2 when the audit is PARTIAL.
@@ -99,7 +99,7 @@ def merge_into(cur: dict, other: dict) -> None:
     finding never makes a critical hypothesis look confirmed.
     """
     weaker = cur if strength(other) < strength(cur) else other
-    detail_other = {k: weaker[k] for k in ("title", "severity", "category", "evidence", "impact", "recommendation")}
+    detail_other = {k: weaker[k] for k in ("title", "severity", "category", "file", "line", "evidence", "impact", "recommendation")}
     titles = set(cur["also"]) | set(other["also"]) | {cur["title"], other["title"]}
     place = (cur["file"], cur["line"]) if cur["file"] else (other["file"], other["line"])
     if strength(other) < strength(cur):
@@ -152,8 +152,8 @@ def apply_groups(findings: list[dict], groups, notes: list[dict]) -> list[dict]:
         if len(reviewers) != len(set(reviewers)):
             refuse(f"deux constats du même relecteur ({', '.join(group)})")
             continue
-        if len({m["file"] for m in members}) > 1 or not members[0]["file"]:
-            refuse(f"fichiers différents ou absents ({', '.join(group)})")
+        if (len({m["file"] for m in members}) > 1 or not members[0]["file"]) and len({m["category"] for m in members}) > 1:
+            refuse(f"ni le même fichier, ni la même catégorie ({', '.join(group)})")
             continue
         members.sort(key=strength)
         head = members[0]
@@ -306,16 +306,16 @@ def evaluate(audit_dir: Path, app_map: dict, policy: dict, review_policy: dict, 
                 "fingerprint": fp, "domain": domain, "severity": f["severity"], "category": f["category"],
                 "title": f["title"], "file": f["file"], "line": f["line"],
                 "finding_type": f.get("finding_type", "CONFIRMED"), "confidence": f["confidence"],
-                "effort": f.get("effort"), "evidence": f["evidence"][:1000], "impact": f["impact"],
+                "effort": f.get("effort"), "cwe": f.get("cwe"), "evidence": f["evidence"][:1000], "impact": f["impact"],
                 "recommendation": f["recommendation"], "sources": [f"{source}:{f['id']}"], "also": [], "merged": [],
                 "excepted": fp in exceptions,
             }
-            here = by_place.setdefault((f["category"], f["file"], f["line"]), []) if f["file"] and f["line"] else []
-            # same place, same category, another reviewer: the same defect. The same reviewer
-            # reporting two findings on one line means two defects.
+            here = by_place.setdefault((f["category"], f["file"], f["line"], f["cwe"]), []) if f["file"] and f["line"] and f.get("cwe") else []
+            # same place, category and CWE, another reviewer: the same defect. Without the same CWE, two defects may
+            # share a line: the main agent decides. The same reviewer reporting twice on one line means two defects.
             same = merged.get(fp) or next((m for m in here if not reviewers_of(m) & reviewers_of(new)), None)
             # one vulnerable package is one defect, whatever the number of scanners and of advisories
-            same_place += same is not None and fp not in merged
+            same_place += same is not None and not reviewers_of(same) >= reviewers_of(new)
             package = vulnerable_package(source, f)
             if package:
                 same = same or packages.get(package)
@@ -328,9 +328,11 @@ def evaluate(audit_dir: Path, app_map: dict, policy: dict, review_policy: dict, 
             merged[fp] = same  # also when absorbed: another lot may report it again
             if package:
                 packages[package] = same
+    for f in unique:
+        del f["cwe"]
     if same_place:
-        limitations.append({"source": "duplicates", "text": f"{same_place} constat(s) regroupé(s) par le script : même ligne et même catégorie "
-                            "qu'un constat d'un autre relecteur. Chaque groupe compte une fois ; tous les titres sont affichés."})
+        limitations.append({"source": "duplicates", "text": f"{same_place} constat(s) regroupé(s) par le script avec celui d'un autre relecteur : même "
+                            "ligne, même catégorie et même CWE, ou même titre. Chaque groupe compte une fois ; voir « Constats regroupés »."})
     dup_path = audit_dir / "duplicates.json"
     if dup_path.exists():
         try:
@@ -372,6 +374,11 @@ def evaluate(audit_dir: Path, app_map: dict, policy: dict, review_policy: dict, 
         score = penalty = None
         if status in ("ASSESSED", "PARTIAL"):
             score, penalty = score_of(own, scoring)
+            tests = (app_map.get("inventory") or {}).get("tests") or {}
+            most = scoring["max_score_without_tests"]
+            if d == "tests" and tests.get("code_files") and not tests.get("test_files") and score > most:
+                score = most
+                limitations.append({"source": "audit-report", "text": f"aucun fichier de test dans le dépôt : la note des tests ne dépasse pas {most}."})
         domains_out.append({
             "id": d, "label": cfg["label"], "lead": cfg["lead"], "status": status, "weight": cfg.get("weight", 0),
             "score": score, "grade": grade_of(score, scoring["grades"]), "penalty": penalty, "coverage_pct": coverage,
@@ -552,6 +559,14 @@ def to_markdown(res: dict, app_map: dict, policy: dict) -> str:
             out += [f"| {f['rank']} | {f['severity']} | {_txt(labels.get(f['domain'], f['domain']))} | {_txt(f['title'])} | "
                     f"{_loc(f)} | {'confirmé' if f['finding_type'] == 'CONFIRMED' else 'à vérifier'} | {f['effort'] or '—'} |"
                     for f in rows]
+        out.append("")
+    if groups := [f for f in active if f["merged"]]:
+        out += ["### Constats regroupés", "", "Ce que chaque groupe contient. Un problème différent de celui qui donne son nom au groupe est aussi à corriger.", ""]
+        for f in groups:
+            out.append(f"- #{f['rank']} {_txt(f['title'])}")
+            seen = {f["title"]}
+            out += [f"  - [{m['severity']}] {_txt(m['title'])} — {_loc(m)} : {_txt(m['recommendation'][:300])}"
+                    for m in f["merged"] if m["title"] not in seen and not seen.add(m["title"])]
         out.append("")
     quick = [f for f in active if f["effort"] == "S" and f["severity"] in ("CRITICAL", "HIGH", "MEDIUM")]
     if quick:

@@ -302,6 +302,8 @@ scoring:
   scale: 50
   # grade = first letter whose threshold is reached.
   grades: {A: 90, B: 75, C: 60, D: 40, E: 0}
+  # A repository with code and no test file cannot get more than this in the domain of the tests.
+  max_score_without_tests: 20
   # An unexcepted CONFIRMED CRITICAL finding caps the global grade.
   critical_caps_global_grade: D
   top_priorities: 10
@@ -522,11 +524,11 @@ live:
             effort: S
         - id: sql-foreign-keys-without-index
           what: "Clés étrangères sans index couvrant (un index invalide ne compte pas) ; `partial_index` : il n'existe qu'un index partiel, qui suffit s'il n'écarte que les valeurs nulles."
-          sql: "select c.conrelid::regclass::text as table_name, c.conname as constraint_name, exists (select 1 from pg_index i where i.indrelid = c.conrelid and i.indisvalid and i.indnkeyatts >= cardinality(c.conkey) and i.indpred is not null and (i.indkey::int2[])[0:cardinality(c.conkey) - 1] @> c.conkey) as partial_index from pg_constraint c where c.contype = 'f' and c.conparentid = 0 and c.connamespace = 'public'::regnamespace and not exists (select 1 from pg_index i where i.indrelid = c.conrelid and i.indisvalid and i.indnkeyatts >= cardinality(c.conkey) and i.indpred is null and (i.indkey::int2[])[0:cardinality(c.conkey) - 1] @> c.conkey) order by 1, 2"
+          sql: "select c.conrelid::regclass::text as table_name, c.conname as constraint_name, exists (select 1 from pg_index i where i.indrelid = c.conrelid and i.indisvalid and i.indnkeyatts >= cardinality(c.conkey) and i.indpred is not null and (i.indkey::int2[])[0:cardinality(c.conkey) - 1] @> c.conkey) as partial_index, exists (select 1 from pg_depend d where d.classid = 'pg_class'::regclass and d.objid = c.conrelid and d.deptype = 'e') as from_extension from pg_constraint c where c.contype = 'f' and c.conparentid = 0 and c.connamespace = 'public'::regnamespace and not exists (select 1 from pg_index i where i.indrelid = c.conrelid and i.indisvalid and i.indnkeyatts >= cardinality(c.conkey) and i.indpred is null and (i.indkey::int2[])[0:cardinality(c.conkey) - 1] @> c.conkey) order by 1, 2"
           limits:
             - {when: {partial_index: true}, text: "au moins une clé étrangère n'a qu'un index partiel : vérifier dans la preuve qu'il n'écarte que les valeurs nulles."}
           finding:
-            where: {partial_index: false}
+            where: {partial_index: false, from_extension: false}
             severity: LOW
             category: database
             finding_type: CONFIRMED
@@ -572,7 +574,7 @@ live:
         - id: sql-slow-statements
           logs: true
           what: "Requêtes les plus coûteuses (pg_stat_statements) : lectures et écritures seulement. PostgreSQL y remplace la plupart des valeurs, pas les commentaires ni toujours les littéraux : ils ne sont retirés qu'au contrôle des preuves, d'où le même accord que pour les journaux. Les commandes d'administration, enregistrées telles quelles, sont exclues."
-          sql: "select calls, round(mean_exec_time::numeric, 1) as mean_ms, round(total_exec_time::numeric) as total_ms, rows, left(query, 300) as query from pg_stat_statements where query ~* '^([[:space:](]|/[*]([^*]|[*]+[^*/])*[*]+/|-{2}([^[:cntrl:]]|[[:blank:]])*[[:cntrl:]])*(select|insert|update|delete|merge|with)[^[:alnum:]_]' or query = '<insufficient privilege>' order by total_exec_time desc limit 25"
+          sql: "select calls, round(mean_exec_time::numeric, 1) as mean_ms, round(total_exec_time::numeric) as total_ms, rows, left(query, 300) as query from pg_stat_statements where dbid = (select d.datid from pg_stat_database d where d.datname = current_database()) and (query ~* '^([[:space:](]|/[*]([^*]|[*]+[^*/])*[*]+/|-{2}([^[:cntrl:]]|[[:blank:]])*[[:cntrl:]])*(select|insert|update|delete|merge|with)[^[:alnum:]_]' or query = '<insufficient privilege>') order by total_exec_time desc limit 25"
           limits:
             - {when: {query: "<insufficient privilege>"}, text: "le texte de certaines requêtes coûteuses est masqué au rôle qui collecte."}
     vercel:

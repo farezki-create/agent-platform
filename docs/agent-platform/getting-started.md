@@ -44,8 +44,8 @@ Utilisation, dans n'importe quel dépôt Git :
 Fonctionnement :
 
 - Le hook `PreToolUse` du plugin ne restreint **que les agents de revue** : ils ne
-  peuvent lancer que les scripts de lecture de la plateforme (ceux du plugin ; pour un
-  agent installé dans le dépôt, aussi ceux du dépôt). Dans votre session principale, il
+  peuvent lancer que les scripts de lecture du plugin. Un relecteur installé dans le dépôt est donc
+  refusé : utilisez `/agent-platform:review`, pas `/review`. Dans votre session principale, il
   demande seulement confirmation quand l'agent écrit que vous avez donné un accord.
 - Rapports dans `.agent-reports/` du dépôt analysé, ajouté à
   `.git/info/exclude` (local) s'il n'est pas déjà ignoré.

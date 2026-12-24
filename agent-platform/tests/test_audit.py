@@ -232,9 +232,9 @@ class Scores(AuditRepo):
         self.assertIn("src/big.ts", (self.dir / "audit.md").read_text())
 
     def test_confirmed_minor_finding_does_not_confirm_a_critical_hypothesis(self):
-        low = finding(severity="LOW", title="odd name", file="src/App.tsx", line=2)
+        low = finding(severity="LOW", title="odd name", file="src/App.tsx", line=2, cwe="CWE-863")
         crit = finding(severity="CRITICAL", blocking=True, title="maybe open", file="src/App.tsx", line=2,
-                       finding_type="POTENTIAL", evidence="hypothesis")
+                       finding_type="POTENTIAL", evidence="hypothesis", cwe="CWE-863")
         self.deliver(self.map(), {"code-reviewer": [low], "security-reviewer": [crit]})
         res = self.audit()
         self.assertEqual([(f["severity"], f["finding_type"], f["title"], f["evidence"], f["also"]) for f in res["findings"]],
@@ -296,8 +296,8 @@ class Scores(AuditRepo):
         self.assertEqual([f["bucket"] for f in res["findings"]], ["NOW", "NEXT", "LATER"])
 
     def test_same_place_seen_by_two_reviewers_counts_once(self):
-        a = finding(severity="MEDIUM", title="no org filter", file="src/App.tsx", line=2, finding_type="POTENTIAL")
-        b = finding(severity="HIGH", blocking=True, title="missing tenant check", file="src/App.tsx", line=2)
+        a = finding(severity="MEDIUM", title="no org filter", file="src/App.tsx", line=2, finding_type="POTENTIAL", cwe="CWE-863")
+        b = finding(severity="HIGH", blocking=True, title="missing tenant check", file="src/App.tsx", line=2, cwe="CWE-863")
         self.deliver(self.map(), {"code-reviewer": [a], "security-reviewer": [b]})
         res = self.audit()
         self.assertEqual(len(res["findings"]), 1)
@@ -305,13 +305,34 @@ class Scores(AuditRepo):
         self.assertEqual(len(res["findings"][0]["sources"]), 2)
         self.assertIn("1 constat(s) regroupé(s) par le script", (self.dir / "audit.md").read_text())
 
+    def test_two_defects_on_one_line_stay_apart(self):
+        a = finding(severity="MEDIUM", title="amount in float", file="src/App.tsx", line=2, category="database")
+        b = finding(severity="MEDIUM", title="missing index", file="src/App.tsx", line=2, category="database")
+        for more in ({}, {"cwe": "CWE-1"}):
+            self.deliver(self.map(), {"code-reviewer": [a], "security-reviewer": [{**b, **more}]})
+            self.assertEqual(len(self.audit()["findings"]), 2)
+
+    def test_the_same_title_seen_by_two_reviewers_is_counted(self):
+        same = finding(title="one", file="src/App.tsx", line=2)
+        self.deliver(self.map(), {"code-reviewer": [same], "security-reviewer": [same]})
+        self.assertEqual(len(self.audit()["findings"]), 1)
+        self.assertIn("1 constat(s) regroupé(s) par le script", (self.dir / "audit.md").read_text())
+
+    def test_no_test_file_caps_the_score_of_the_tests(self):
+        m = self.map()
+        for n, wanted in ((0, 20), (3, 100)):
+            m["inventory"]["tests"].update(test_files=n, code_files=4)
+            (self.dir / "app-map.json").write_text(json.dumps(m))
+            self.deliver(m)
+            self.assertEqual(next(d for d in self.audit()["domains"] if d["id"] == "tests")["score"], wanted)
+
     def test_an_absorbed_finding_is_recognised_in_another_lot(self):
         m = self.map()
         lot = next(x for x in m["lots"] if x["agent"] == "security-reviewer")
         m["lots"].append({**lot, "id": "security-reviewer#2", "index": 2})
         (self.dir / "app-map.json").write_text(json.dumps(m))
-        self.deliver(m, {"code-reviewer": [finding(title="one name", file="src/App.tsx", line=2)],
-                         "security-reviewer": [finding(title="another name", file="src/App.tsx", line=2)]})
+        self.deliver(m, {"code-reviewer": [finding(title="one name", file="src/App.tsx", line=2, cwe="CWE-863")],
+                         "security-reviewer": [finding(title="another name", file="src/App.tsx", line=2, cwe="CWE-863")]})
         first = json.loads((self.dir / "reports/security-reviewer--1.json").read_text())
         first["scope"]["lot"] = "security-reviewer#2"
         (self.dir / "reports/security-reviewer--2.json").write_text(json.dumps(first))
@@ -349,7 +370,17 @@ class Scores(AuditRepo):
         self.group(["code-reviewer#1:SEC-001", "security-reviewer#1:SEC-001"])
         fs = self.audit()["findings"]
         self.assertEqual([(f["severity"], f["title"], f["also"]) for f in fs], [("CRITICAL", "open export", ["slow export"])])
-        self.assertIn("1 constat(s) regroupé(s)", (self.dir / "audit.md").read_text())
+        text = (self.dir / "audit.md").read_text()
+        self.assertIn("1 constat(s) regroupé(s)", text)
+        self.assertIn("[MEDIUM] slow export", text)
+
+    def test_one_defect_described_in_two_files_can_be_grouped(self):
+        a = finding(title="trial never ends", file="src/App.tsx", line=1, category="saas")
+        self.deliver(self.map(), {"code-reviewer": [a], "security-reviewer": [{**a, "file": "src/Login.tsx", "title": "trial not checked"}]})
+        self.group(["code-reviewer#1:SEC-001", "security-reviewer#1:SEC-001"])
+        fs = self.audit()["findings"]
+        self.assertEqual(len(fs), 1)
+        self.assertEqual({fs[0]["file"], fs[0]["merged"][0]["file"]}, {"src/App.tsx", "src/Login.tsx"})
 
     def test_what_the_scripts_say_is_never_cut_from_the_report(self):
         self.deliver(self.map(), limitations=[f"limit {n}" for n in range(100)])
@@ -360,9 +391,9 @@ class Scores(AuditRepo):
     def test_abusive_groups_are_refused(self):
         a = finding(id="SEC-001", title="one", file="src/App.tsx", line=1)
         b = finding(id="SEC-002", title="two", file="src/App.tsx", line=2)
-        c = finding(id="CR-001", title="three", file="src/Login.tsx", line=1)
+        c = finding(id="CR-001", title="three", file="src/Login.tsx", line=1, category="quality")
         self.deliver(self.map(), {"security-reviewer": [a, b, finding(id="SEC-009", title="five", file=None, line=None)],
-                                   "code-reviewer": [c, finding(id="CR-009", title="six", file=None, line=None)]})
+                                   "code-reviewer": [c, finding(id="CR-009", title="six", file=None, line=None, category="quality")]})
         self.group(["security-reviewer#1:SEC-001", "security-reviewer#1:SEC-002"],
                    ["security-reviewer#1:SEC-001", "code-reviewer#1:CR-001"], ["x:1", "code-reviewer#1:CR-001"], "bad",
                    ["security-reviewer#1:SEC-009", "code-reviewer#1:CR-009"])
@@ -534,11 +565,11 @@ class Scores(AuditRepo):
         self.assertIn("à la demande", json.dumps(res["limitations"], ensure_ascii=False))
 
     def test_merged_findings_keep_their_full_text_and_need_the_same_category(self):
-        a = finding(severity="MEDIUM", title="slow", file="src/App.tsx", line=2, category="performance")
-        b = finding(severity="HIGH", blocking=True, title="open", file="src/App.tsx", line=2)
+        a = finding(severity="MEDIUM", title="slow", file="src/App.tsx", line=2, category="performance", cwe="CWE-863")
+        b = finding(severity="HIGH", blocking=True, title="open", file="src/App.tsx", line=2, cwe="CWE-863")
         self.deliver(self.map(), {"code-reviewer": [a], "security-reviewer": [b]})
         self.assertEqual(len(self.audit()["findings"]), 2)
-        c = finding(severity="MEDIUM", title="weak", file="src/App.tsx", line=2, recommendation="other advice")
+        c = finding(severity="MEDIUM", title="weak", file="src/App.tsx", line=2, recommendation="other advice", cwe="CWE-863")
         self.deliver(self.map(), {"code-reviewer": [c], "security-reviewer": [b]})
         fs = self.audit()["findings"]
         self.assertEqual([(f["title"], [m["recommendation"] for m in f["merged"]]) for f in fs], [("open", ["other advice"])])
@@ -823,11 +854,13 @@ class HostileRepository(AuditRepo):
             create unlogged table u(id int); alter table u force row level security, enable row level security;
             create schema app; create table moved(id int); alter table moved set schema app;
             create policy Read_All on u for select using (true); drop policy read_all on u;
+            create policy p1 on b for select using (true); alter policy p1 on b rename to p2; drop policy p2 on b;
         """)
         self.repo.commit("sql")
         db = self.map()["inventory"]["database"]
         self.assertEqual([(t["name"], t["rls_enabled"]) for t in db["tables"]], [("app.moved", False), ("public.b", True), ("public.notes", False), ("public.orgs", True), ("public.u", True), ("public.user-notes", True)])
         self.assertEqual(db["security_definer_occurrences"], 0)
+        self.assertIn("public.b", db["tables_with_rls_without_policy"])
 
     def test_what_is_withheld_does_not_depend_on_the_folder(self):
         key = "-----BEGIN PRIVATE" + " KEY-----\n" + "A" * 64
@@ -1008,7 +1041,7 @@ class HostileRepository(AuditRepo):
     def test_trivy_misconfigurations_are_reported(self):
         self.repo.write("infra/main.tf", "resource {}\n")
         self.repo.commit("tf")
-        body = ("print('" + json.dumps({"Results": [{"Target": t, "Misconfigurations": [
+        body = ("import sys\nif 'fs' in sys.argv and '--offline-scan' not in sys.argv: sys.exit(1)\nprint('" + json.dumps({"Results": [{"Target": t, "Misconfigurations": [
             {"ID": "AVD-1", "Title": "Open", "Severity": s, "Status": "FAIL", "CauseMetadata": {"StartLine": 1}} for s in ("HIGH", "LOW")]}
             for t in ("infra/main.tf", "other.tf")]}) + "')\n")
         with fake_tools(trivy=body) as env:

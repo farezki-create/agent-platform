@@ -105,6 +105,14 @@ class Tools(unittest.TestCase):
         self.assertTrue(self.decide("Task", ORCHESTRATOR, subagent_type="agent-platform:security-reviewer"))
         for kind in ("general-purpose", "", None):
             self.assertFalse(self.decide("Agent", ORCHESTRATOR, subagent_type=kind))
+        for kind, ok in (("security-reviewer", False), ("agent-platform:security-reviewer", True)):  # started by the plugin
+            event = {"tool_name": "Agent", "agent_type": "agent-platform:code-reviewer", "tool_input": {"subagent_type": kind}}
+            self.assertEqual(guard.decide(event, ORCHESTRATOR)[0], ok)
+
+    def test_the_examples_given_to_reviewers_are_accepted(self):
+        for example in aplib.load_script("generate-agents").READER_EXAMPLES:
+            command = READ + example.split("  #")[0].strip().replace("<BASE>", "main").replace("<SHA>", "HEAD").replace("<COMMIT>", "HEAD")
+            self.assertEqual(guard.check_command(command, PROFILE, SRC), (True, "allowed"), command)
 
 
 class Hook(unittest.TestCase):
@@ -129,7 +137,7 @@ class Hook(unittest.TestCase):
     def test_an_agreement_written_by_the_main_agent_is_asked_again(self):
         S = "python3 agent-platform/scripts/"
         asked = [("Bash", {"command": S + c}) for c in (
-            "map-app.py --include-data", "map-app.py --include-flagged a.ts", "run-project-checks.py --trusted-by-user", "run-static-analysis.py --trust-config",
+            "map-app.py --include-data", "map-app.py --include-flagged a.ts", "run-project-checks.py --trusted-by-user", "run-project-checks.py --pass-env X", "run-static-analysis.py --trust-config",
             "audit-report.py --repository-exceptions", "live-evidence.py --allow-private", "run-deps-audit.py --registry=https://x",
             "run-project-checks.py --trusted'-by'-user", "map-app.py --include\\-data")]
         asked.append(("Write", {"file_path": "/r/.agent-reports/audit/live/target.json", "content": '{"confirmed_by_user": true}'}))

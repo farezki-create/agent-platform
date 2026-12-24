@@ -82,7 +82,8 @@ def skill_description(root: Path, skill: str) -> str:
 
 
 READER_EXAMPLES = [
-    "commit HEAD --base origin/main                 # SHA complet, ancêtre commun, changements non commités",
+    "commit HEAD                                    # SHA complet, changements non commités",
+    "commit HEAD --base <BASE>                      # revue d'une branche : et l'ancêtre commun",
     "diff <BASE> <SHA> --names                      # fichiers modifiés",
     "diff <BASE> <SHA> src/api                      # modifications (dossiers ou fichiers au choix)",
     "read src/api/users.ts --lines 40-120           # lignes numérotées ; --commit <SHA> : autre version",
@@ -415,11 +416,13 @@ tu ne corriges aucune anomalie dans ce workflow. `D` = `.agent-reports/audit`.
    rapport déjà valide). Jamais de correction à la main.
 8. Doublons : les relecteurs travaillent en parallèle et décrivent parfois le même
    défaut. `{S}audit-report.py --dir .agent-reports/audit --list` affiche les
-   constats. Regroupe seulement ceux qui ont **la même cause et la même
-   correction**, dans `D/duplicates.json` :
+   constats, triés par fichier et par ligne. Regroupe ceux qui ont **la même cause et la même
+   correction**, même s'ils sont décrits dans deux fichiers, et seulement ceux-là : deux défauts
+   sur une même ligne (un index absent et un type mal choisi) restent séparés. Écris les groupes dans `D/duplicates.json` :
    `{{"groups": [["code-reviewer#1:CR-001", "saas-product-reviewer#1:SAAS-003"]]}}`.
-   Dans le doute, ne regroupe pas. Le script refuse un groupe qui mélange deux
-   fichiers ou deux constats du même relecteur, et garde la sévérité la plus haute.
+   Dans le doute, ne regroupe pas. Le script refuse un groupe qui n'a ni le
+   même fichier ni la même catégorie, ou qui a deux constats du même relecteur, et garde la
+   sévérité la plus haute.
    Rapport (déterministe, fait foi) :
    `{S}audit-report.py --dir .agent-reports/audit --harness "<outil>" --model "<modèle des relecteurs>"`
    (écris `inconnu` si tu ne le sais pas avec certitude ; `--repository-exceptions`
@@ -626,9 +629,9 @@ def build_outputs(root: Path, harnesses: list[str]) -> dict[str, str]:
     return outputs
 
 
-GENERATED_PREFIXES = (".cursor/agents/", ".claude/agents/", ".codex/agents/", ".github/agents/",
+NO_LONGER_SUPPORTED = (".opencode/agents/", ".opencode/commands/")  # files removed when they are ours, else left to their author
+GENERATED_PREFIXES = (*NO_LONGER_SUPPORTED, ".cursor/agents/", ".claude/agents/", ".codex/agents/", ".github/agents/",
                       ".cursor/commands/",
-                      ".opencode/agents/", ".opencode/commands/",  # no longer supported: removed when they are ours
                       "docs/agent-platform/agent-catalog.md", "docs/agent-platform/skill-catalog.md")
 
 
@@ -648,7 +651,7 @@ def main(argv=None) -> int:
                for rel, content in sorted(outputs.items())]
     if not args.harness:
         for prefix in GENERATED_PREFIXES:
-            actions += aplib.remove_stale(root, set(outputs), prefix, manifest, dry_run=dry)
+            actions += aplib.remove_stale(root, set(outputs), prefix, manifest, dry_run=dry, release=prefix in NO_LONGER_SUPPORTED)
     manifest.save(dry)
     aplib.print_actions(actions, dry)
     if args.check and any(a not in ("unchanged",) for _, a in actions):

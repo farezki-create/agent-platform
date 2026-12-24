@@ -115,6 +115,8 @@ def check_options(name: str, words: list[str], known: list[str], cwd: Path) -> N
 
 
 def decide(event: dict, profile: dict) -> tuple[bool, str]:
+    """`agent_type` of the event: a reviewer of the plugin only starts those of the plugin, since the repository
+    under review may define one of the same name."""
     tool = str(event.get("tool_name", ""))
     tool_input = event.get("tool_input") or {}
     if tool in SHELL_TOOLS:
@@ -122,7 +124,8 @@ def decide(event: dict, profile: dict) -> tuple[bool, str]:
             return False, f"parameter {str(bad)[:40]!r} of {tool} is not in the closed list"
         return check_command(str(tool_input.get("command", "")), profile, Path(event.get("cwd") or Path.cwd()))
     if tool in ("Agent", "Task") and profile.get("delegate"):
-        if tool_input.get("subagent_type") in review_agent_ids():
+        kind, mine = tool_input.get("subagent_type"), str(event.get("agent_type") or "").startswith(f"{PLUGIN_NAME}:")
+        if kind in review_agent_ids() and (not mine or kind.startswith(f"{PLUGIN_NAME}:")):
             return True, "allowed"
         return False, "only the review agents of this platform can be started (subagent_type)"
     if tool in profile.get("other_tools", []):
@@ -132,7 +135,7 @@ def decide(event: dict, profile: dict) -> tuple[bool, str]:
 
 # Options and fields that say that the user agreed. The main agent writes them: the coding tool asks the user again.
 # A help against a mistake, not a barrier: a shell has other ways to write a word (variables, scripts).
-_AGREEMENTS = re.compile(r"--(?:trusted-by-user|include-data|include-flagged|trust-config|repository-exceptions|allow-private|registry)\b"
+_AGREEMENTS = re.compile(r"--(?:trusted-by-user|include-data|include-flagged|trust-config|repository-exceptions|allow-private|registry|pass-env)\b"
                          r"|confirmed_by_user|logs_accepted|live/target\.json")
 
 

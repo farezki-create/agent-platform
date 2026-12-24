@@ -25,6 +25,9 @@ except ImportError:  # pragma: no cover - exercised only on broken installs
     )
     raise
 
+# Windows looks for `git` in the current folder first: never a program of the analysed repository (no effect elsewhere)
+os.environ.setdefault("NoDefaultCurrentDirectoryInExePath", "1")
+
 SCRIPTS_DIR = Path(__file__).resolve().parent
 PLATFORM_DIR = SCRIPTS_DIR.parent
 DEFAULT_ROOT = PLATFORM_DIR.parent
@@ -483,9 +486,10 @@ def write_managed(root: Path, rel: str, content: str | bytes, manifest: Manifest
 
 
 def remove_stale(root: Path, keep: set[str], prefix: str, manifest: Manifest,
-                 dry_run: bool = False) -> list[tuple[str, str]]:
+                 dry_run: bool = False, release: bool = False) -> list[tuple[str, str]]:
     """Delete generated files under `prefix` that are no longer produced,
-    but only if unmodified since generation."""
+    but only if unmodified since generation. With `release`, a modified one now
+    belongs to its author: it stays and is no longer followed."""
     results = []
     for rel, digest in sorted(manifest.entries.items()):
         if not rel.startswith(prefix) or rel in keep:
@@ -500,6 +504,10 @@ def remove_stale(root: Path, keep: set[str], prefix: str, manifest: Manifest,
                 target.unlink()
                 manifest.forget(rel)
             results.append((rel, "removed"))
+        elif release:
+            if not dry_run:
+                manifest.forget(rel)
+            results.append((rel, "left-to-author"))
         else:
             results.append((rel, "kept-custom"))
     return results
@@ -563,7 +571,7 @@ def git(root: Path, *args: str, check: bool = True) -> str:
 
 def commit_sha(root: Path, ref: str) -> str:
     """Full SHA of a commit or tag. A name that git would read as an option is refused."""
-    if not ref or ref.startswith("-"):
+    if not ref or ref.startswith("-") or "{/" in ref:  # {/text}: searches the messages, which may hold a secret
         raise RuntimeError(f"not the name of a commit: {ref[:80]!r}")
     return git(root, "rev-parse", "--verify", "--quiet", ref + "^{commit}").strip()
 
