@@ -40,8 +40,10 @@ historique). Il ouvre lui-même les fichiers, donc rien n'est à deviner :
 
 - il lit ce que Git connaît, `.agent-reports` et les documents de la plateforme ; ni les
   fichiers ignorés, ni les liens symboliques, ni ce qui est hors du dépôt ;
-- il nomme les `.env`, clés et fichiers d'identifiants sans les ouvrir, dans tous les commits ;
-- pendant un audit, il lit seulement les fichiers que la cartographie a contrôlés, et pas
+- il nomme les `.env`, clés, fichiers d'identifiants et fichiers de données (CSV, exports,
+  `seed.sql`, gros JSON…) sans les ouvrir, dans tous les commits. Les données ne sont lues
+  que dans un audit où vous l'avez accepté : une revue de diff les signale sans les lire ;
+- pendant un audit, il lit seulement les fichiers que la cartographie a contrôlés, tels qu'ils étaient alors, et pas
   leurs autres versions : personne n'y a cherché de secret. Si le dépôt a changé de commit
   depuis, il ne lit plus rien. Les preuves de `live` attendent leur nettoyage. Cela dure
   jusqu'au rapport de l'audit, ou jusqu'à `map-app.py --close` s'il a été interrompu ;
@@ -65,7 +67,7 @@ dont la configuration peut désigner du code à exécuter, ne tournent qu'avec
 lancent. Cette option fait aussi appliquer par Gitleaks et Trivy les exceptions du dépôt.
 
 Les rapports des relecteurs sont enregistrés sans les valeurs qui ressemblent à un secret ou à
-une donnée personnelle ; ils peuvent encore citer un extrait des preuves, que `--purge` ne retire pas.
+une donnée personnelle, y compris en CI, où les journaux des relecteurs sont nettoyés aussi ; seules des formes connues le sont. Ils peuvent encore citer un extrait des preuves, que `--purge` ne retire pas.
 
 Avec Codex, Cursor, Copilot ou OpenCode, les sous-agents peuvent hériter des
 connecteurs de la session : débranchez ceux de production après la collecte de
@@ -106,7 +108,7 @@ Source : `agent-platform/policies/permissions-policy.yaml`.
 | Claude Code | `tools: Bash` + `disallowedTools` + hook `PreToolUse` → `guard-readonly.py` (scripts de lecture seulement) | liste blanche | `Agent` donné à `code-reviewer` seulement |
 | Codex | `--sandbox read-only` (CLI / config) ; instructions | sandbox | instructions |
 | GitHub Copilot | `tools: [execute]` (+ `agent`) | `execute` **n'est pas** en lecture seule : protection par instructions | `agent` pour `code-reviewer` |
-| OpenCode | `permissions` : refus global, puis les seuls scripts de lecture | liste blanche | `subagent` limité aux Tier 5 |
+| OpenCode | `permissions` : refus global, puis `repo-read.py` (et `quality-gate.py` pour `code-reviewer`) | liste blanche | `subagent` limité aux Tier 5 |
 | CI (`run-review.py`) | `--permission-mode dontAsk` + `--allowedTools` + `--disallowedTools` / `--sandbox read-only` | liste blanche | aucune (processus isolés) |
 
 `.claude/settings.json` ajoute des garde-fous globaux : refus de

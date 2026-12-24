@@ -334,7 +334,7 @@ def row_findings(op: dict, rows: list, limit: int) -> tuple[list[dict], int, str
 
 _SQL_VALUES = re.compile(r'(?P<name>"(?:[^"]|"")*(?:"|\Z))'
                          r"|(?P<number>(?<![\w$.])(?:0[xXoObB][0-9A-Fa-f_]+|(?:\d[\d_]*(?:\.[\d_]*)?|\.\d[\d_]*)(?:[eE][+-]?[\d_]+)?))"
-                         r"|/\*|--[^\n]*|\b[eE]'(?:[^'\\]|\\.|'')*(?:'|\Z)"
+                         r"|/\*|--[^\n]*|\b[eE]'(?:[^'\\]|\\.|'')*(?:'|\\?\Z)"
                          r"|'(?:[^']|'')*(?:'|\Z)|\$(?P<tag>(?:[A-Za-z_]\w*)?)\$.*?(?:\$(?P=tag)\$|\Z)", re.S)
 
 
@@ -354,17 +354,25 @@ def without_values(sql: str) -> str:
     return "".join(out) + sql[pos:]
 
 
-# A policy that speaks of a secret: every quoted value goes, except the names of a setting or of a JSON key.
+# In a policy, a quoted value may be a shared key or an access code, whatever the names around it. Every one goes,
+# except the name of a setting or of a JSON key, the name of a bucket, and these words (roles, states).
 _POLICY_COLUMNS = ("qual", "with_check")
-_POLICY_SECRET = re.compile(r"password|passwd|secret|token|api[_-]?key|signature|hmac|crypt|digest|webhook|request\.header|[\"']x-", re.I)
-_POLICY_VALUE = re.compile(r"(?P<name>(?:->>?|#>>?|current_setting\()\s*)?[eE]?'(?:[^']|'')*'")
+_POLICY_VALUE = re.compile(r"(?P<name>(?:->>?|#>>?|current_setting\(|\bbucket_id\)?(?:::text)?\s*=)\s*)?"
+                           r"(?P<value>[eE]?'(?:[^']|'')*')|(?<![\w$.])\d{4,}(?![\w$])")
+_POLICY_WORDS = frozenset("""
+    anon authenticated service_role postgres supabase_admin aal1 aal2 true false public private admin administrator owner superadmin
+    super_admin manager member user editor viewer moderator staff guest author client customer active inactive open closed draft published
+    pending approved rejected accepted archived deleted cancelled completed sub role email phone aud user_id org_id tenant_id select
+    insert update delete""".split()) | {""}
 
 
 def clean_policy(sql: str, patterns: list, redactions: dict) -> str:
-    out = aplib.scrub(sql, [p for p in patterns if p[0] != "assigned-secret"], redactions)
-    if not _POLICY_SECRET.search(out):
-        return out
-    return _POLICY_VALUE.sub(lambda m: m.group(0) if m.group("name") else "'<secret>'", out)
+    def value(m: re.Match) -> str:
+        if m.group("name") or m.group("value") and m.group("value").split("'", 1)[1][:-1].lower() in _POLICY_WORDS:
+            return m.group(0)
+        redactions["policy-value"] = redactions.get("policy-value", 0) + 1
+        return "'<value>'" if m.group("value") else "<number>"
+    return aplib.scrub(_POLICY_VALUE.sub(value, sql), [p for p in patterns if p[0] != "assigned-secret"], redactions)
 
 
 def _read_json(path: Path, max_bytes: int):

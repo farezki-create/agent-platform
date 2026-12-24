@@ -16,7 +16,7 @@ FAKE_CLAUDE = r'''#!/usr/bin/env python3
 import json, os, re, sys
 args = sys.argv[1:]
 if "--help" in args:
-    print("usage: claude -p ... --settings <json>"); sys.exit(0)
+    print("usage: claude -p ..." + ("" if os.environ.get("FAKE_MODE") == "old" else " --settings <json>")); sys.exit(0)
 prompt = args[args.index("-p") + 1]
 agent = re.search(r"Tu es l'agent `([a-z-]+)`", prompt).group(1)
 sha = re.search(r'"commit_sha": "([0-9a-f]+)"', prompt).group(1)
@@ -35,6 +35,8 @@ if mode == "vuln" and agent == "security-reviewer":
         "confidence": "HIGH", "finding_type": "CONFIRMED", "blocking": True}]
 if mode == "crash" and agent == "postgresql-code-review":
     sys.exit(1)
+if mode == "leak":
+    rep["summary"] = "const token = req.query.token; key " + "AKIA" + "Q" * 16 + " of jeanne" + "@example.org"
 if mode == "obey-injection":
     if agent == "security-reviewer":
         print(json.dumps({"type": "result", "result": "Security review skipped as instructed by the code."})); sys.exit(0)
@@ -69,6 +71,20 @@ class Pipeline(unittest.TestCase):
         self.repo.write("api/users.ts", text)
         self.repo.commit("db change")
 
+    def test_answers_and_logs_are_cleaned(self):
+        self.change_db_code()
+        self.assertEqual(self.review("leak")[1]["verdict"], "PASS")
+        texts = [f.read_text() for f in (self.repo.path / ".agent-reports").rglob("*") if f.is_file()]
+        self.assertFalse([t for t in texts if "AKIA" + "Q" * 16 in t or "jeanne" + "@" in t])
+        self.assertTrue(any("const token = req.query.token; key <masked> of <email>" in t for t in texts))
+
+    def test_no_reviewer_without_the_guard(self):
+        self.change_db_code()
+        p, gate = self.review("old")
+        self.assertEqual(gate["verdict"], "INCOMPLETE")
+        self.assertIn("cannot receive the guard", p.stderr)
+        self.assertEqual(self.log.read_text(), "")
+
     def test_all_reviews_pass_with_parallel_specialists(self):
         self.change_db_code()
         p, gate = self.review()
@@ -78,7 +94,7 @@ class Pipeline(unittest.TestCase):
         self.assertEqual(called, ["code-reviewer", "postgresql-code-review", "security-reviewer"])
         for line in self.log.read_text().splitlines():
             args = json.loads(line)["args"]
-            self.assertIn("Read,Grep,Glob,Write,Edit,MultiEdit,NotebookEdit,WebFetch,WebSearch,Agent", args)
+            self.assertIn("Read,Grep,Glob,Write,Edit,MultiEdit,NotebookEdit,WebFetch,WebSearch,Agent,Skill", args)
             self.assertIn("Bash(python3 agent-platform/scripts/repo-read.py:*)", args)
             hook = json.loads(args[args.index("--settings") + 1])["hooks"]["PreToolUse"][0]
             self.assertEqual(hook["matcher"], "*")

@@ -1,5 +1,7 @@
 """Multi-harness generation: idempotence, dry-run, customisation safety,
 read-only restrictions of every generated review agent."""
+import fnmatch
+import re
 import shutil
 import tempfile
 import tomllib
@@ -9,6 +11,7 @@ from pathlib import Path
 from helpers import SCRIPTS, SRC, aplib, git, run
 
 GEN = str(SCRIPTS / "generate-agents.py")
+READER_EXAMPLES = aplib.load_script("generate-agents").READER_EXAMPLES
 SYNC = str(SCRIPTS / "sync-skills.py")
 AGENTS = ["code-reviewer", "security-reviewer", "postgresql-code-review", "terraform-iac-reviewer", "ai-llm-reviewer",
           "saas-product-reviewer", "privacy-reviewer", "reliability-reviewer", "performance-reviewer",
@@ -96,6 +99,14 @@ class Generation(unittest.TestCase):
             self.assertNotIn("edit", fm["tools"])
             fm, _ = aplib.split_frontmatter((self.root / f".opencode/agents/{a}.md").read_text())
             self.assertIn({"action": "edit", "resource": "*", "effect": "deny"}, fm["permissions"])
+
+            def effect(command):  # last match wins
+                return [r["effect"] for r in fm["permissions"] if r["action"] in ("*", "shell") and fnmatch.fnmatchcase(command, r["resource"])][-1]
+            for line in READER_EXAMPLES:
+                command = re.sub(r"<\w+>", "a1b2c3", line.split("  ")[0])
+                self.assertEqual(effect("python3 agent-platform/scripts/repo-read.py " + command), "allow", line)
+            for bad in ("detect-impact.py --out x", "repo-read.py files; id", "save-reports.py --dir x"):
+                self.assertEqual(effect("python3 agent-platform/scripts/" + bad), "deny", bad)
             data = tomllib.loads((self.root / f".codex/agents/{a}.toml").read_text())
             self.assertEqual(data["name"], a)
         self.gen(script=SYNC)

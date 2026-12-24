@@ -32,7 +32,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import aplib  # noqa: E402
 
 CLAUDE_ALLOWED = "Bash(python3 agent-platform/scripts/repo-read.py:*)"
-CLAUDE_DENIED = "Read,Grep,Glob,Write,Edit,MultiEdit,NotebookEdit,WebFetch,WebSearch,Agent"
+CLAUDE_DENIED = "Read,Grep,Glob,Write,Edit,MultiEdit,NotebookEdit,WebFetch,WebSearch,Agent,Skill"
 
 
 def agent_instructions(root: Path, agent_id: str) -> str:
@@ -62,6 +62,13 @@ pas de texte autour), avec "agent": "{agent_id}" et "commit_sha": "{sha}".
 """
 
 
+def write_log(log: Path, p: subprocess.CompletedProcess) -> None:
+    """The log is kept with the reports: without secrets nor personal data. Cleaned before it is cut."""
+    patterns = aplib.scrub_patterns(aplib.load_yaml(aplib.PLATFORM_DIR / "policies" / "security-policy.yaml"))
+    err, out = (aplib.scrub(t[-200_000:], patterns) for t in (p.stderr, p.stdout))
+    log.write_text(f"exit={p.returncode}\n--- stderr\n{err[-20000:]}\n--- stdout\n{out[-50000:]}", encoding="utf-8")
+
+
 def run_claude(root: Path, prompt: str, schema_text: str, timeout: int, log: Path) -> str | None:
     cmd = ["claude", "-p", prompt, "--output-format", "json", "--permission-mode", "dontAsk",
            "--allowedTools", CLAUDE_ALLOWED, "--disallowedTools", CLAUDE_DENIED, "--max-turns", "40"]
@@ -69,15 +76,17 @@ def run_claude(root: Path, prompt: str, schema_text: str, timeout: int, log: Pat
         helptext = subprocess.run(["claude", "--help"], capture_output=True, text=True, timeout=60).stdout
     except (OSError, subprocess.TimeoutExpired):
         helptext = ""
-    if "--settings" in helptext:  # the same guard as for the sub-agents
-        guard = f"{shlex.quote(sys.executable)} {shlex.quote(str(root / 'agent-platform/scripts/guard-readonly.py'))} --profile reviewer"
-        cmd += ["--settings", json.dumps({"hooks": {"PreToolUse": [
-            {"matcher": "*", "hooks": [{"type": "command", "command": guard, "timeout": 60}]}]}})]
+    if "--settings" not in helptext:  # never a reviewer without the guard of the sub-agents
+        log.write_text("not started: `claude --help` failed or does not list --settings, the guard cannot be given\n", encoding="utf-8")
+        print("run-review: this version of claude cannot receive the guard (--settings): reviewer not started", file=sys.stderr)
+        return None
+    guard = f"{shlex.quote(sys.executable)} {shlex.quote(str(root / 'agent-platform/scripts/guard-readonly.py'))} --profile reviewer"
+    cmd += ["--settings", json.dumps({"hooks": {"PreToolUse": [
+        {"matcher": "*", "hooks": [{"type": "command", "command": guard, "timeout": 60}]}]}})]
     if "--json-schema" in helptext:
         cmd += ["--json-schema", schema_text]
     p = subprocess.run(cmd, cwd=root, capture_output=True, text=True, timeout=timeout)
-    log.write_text(f"exit={p.returncode}\n--- stderr\n{p.stderr[-20000:]}\n--- stdout\n{p.stdout[-50000:]}",
-                   encoding="utf-8")
+    write_log(log, p)
     if p.returncode != 0:
         return None
     try:
@@ -95,11 +104,12 @@ def run_codex(root: Path, prompt: str, schema_text: str, timeout: int, log: Path
     last = log.with_suffix(".last.txt")
     cmd = ["codex", "exec", "--sandbox", "read-only", "--ephemeral", "-o", str(last), prompt]
     p = subprocess.run(cmd, cwd=root, capture_output=True, text=True, timeout=timeout)
-    log.write_text(f"exit={p.returncode}\n--- stderr\n{p.stderr[-20000:]}\n--- stdout\n{p.stdout[-50000:]}",
-                   encoding="utf-8")
+    write_log(log, p)
     if p.returncode != 0 or not last.exists():
         return None
-    return last.read_text(encoding="utf-8")
+    text = last.read_text(encoding="utf-8")
+    last.unlink()  # the report is written, cleaned, by the caller
+    return text
 
 
 RUNNERS = {"claude": ("claude", run_claude), "codex": ("codex", run_codex)}
@@ -165,7 +175,7 @@ def main(argv=None) -> int:
                     return agent_id, "output is not JSON (no report)"
                 if not isinstance(rep, dict):
                     return agent_id, "output is not a JSON object (no report)"
-                # Written verbatim; the gate validates agent name, commit and schema.
+                save.hide_secrets(rep)  # otherwise unchanged; the gate validates agent name, commit and schema
                 (reports / f"{agent_id}.json").write_text(aplib.dump_json(rep), encoding="utf-8")
                 return agent_id, "report written"
 

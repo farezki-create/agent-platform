@@ -960,7 +960,16 @@ class HostileRepository(AuditRepo):
                     f"(share_token)::text <> '{value}'::text", f"crypt(x, '{value}') = y", f"digest(x || '{value}'::text, 'sha256') = y", f"token = ANY (ARRAY['a'::text, '{value}'::text])"):
             self.assertNotIn(value, live_mod.clean_policy(sql, [], {}))
         self.assertIn("'x-api-key'", live_mod.clean_policy("(h ->> 'x-api-key') = 'v'", [], {}))
-        self.assertEqual(live_mod.clean_policy("status = 'open'", [], {}), "status = 'open'")
+        for sql in (f"access_key = '{value}'::text", f"invite_code = '{value}'", f"verify_key('{value}'::text)", f"x = E'{value}'", "code = 482193"):
+            clean = live_mod.clean_policy(sql, [], {})
+            self.assertNotIn(value, clean)
+            self.assertNotIn("482193", clean)
+        for sql in ("status = 'open'", "(auth.jwt() ->> 'role'::text) = 'admin'::text", "bucket_id = 'photos-2024'::text", "has_role(auth.uid(), 'editor'::app_role)",
+                    "(auth.uid() = user_id)", "true", "x = ''::text"):
+            self.assertEqual(live_mod.clean_policy(sql, [], {}), sql)
+
+    def test_a_literal_cut_after_a_backslash(self):
+        self.assertEqual(live_mod.without_values("select E'it\\'s jean\\"), "select '?'")
 
     def test_the_limit_keeps_the_most_serious_findings(self):
         op = next(o for o in live_mod.operations(POLICY) if o["id"] == "sql-rls-disabled-tables")
@@ -1385,7 +1394,7 @@ class LiveEvidence(unittest.TestCase):
             {**row, "qual": "(share_token = auth.uid())"}, {**row, "qual": "((share_token)::text = 'Zq81hdkw0'::text)"}]})
         self.validate()
         rows = json.loads((self.dir / "live/sql-rls-policies.json").read_text())["rows"]
-        self.assertEqual([r["qual"] for r in rows], ["(share_token = auth.uid())", "((share_token)::text = '<secret>'::text)"])
+        self.assertEqual([r["qual"] for r in rows], ["(share_token = auth.uid())", "((share_token)::text = '<value>'::text)"])
 
     def test_missing_rights_are_a_limit_not_a_clean_result(self):
         self.target("supabase")

@@ -20,10 +20,13 @@ profiles:
       repo-read.py:
       detect-stack.py: "--markdown"
       detect-impact.py: "--base= --head= --staged --scope= --full --extra-agent= --commit="
-    # Tools without any access to files, given by some versions of the harness.
-    other_tools: [Skill, StructuredOutput, SubagentHandback]
+    # Tools without any access to files, given by some versions of the harness. Not Skill:
+    # it would load, as orders, a skill of the analysed repository.
+    other_tools: [StructuredOutput, SubagentHandback]
     # For the harnesses that only match the text of a command (OpenCode, CI).
-    adapter_deny: ["*$*", "*`*", "*;*", "*&*", "*|*", "*<*", "*>*", "*\\*", "*\n*"]
+    # Not the backslash: it only changes the words given to the script, and some
+    # harnesses read it as `/`, which would refuse every path.
+    adapter_deny: ["*$*", "*`*", "*;*", "*&*", "*|*", "*<*", "*>*", "*\n*"]
 
   orchestrator:
     description: Read-only analysis plus delegation to specialist reviewers.

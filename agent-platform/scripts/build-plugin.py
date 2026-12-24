@@ -163,10 +163,10 @@ dépôt Git une fois le plugin installé.
 
 ## Garanties
 
-- Les agents de revue n'ont que `Read`, `Grep`, `Glob`, `Bash` (+ `Agent` pour
-  l'orchestrateur) ; un hook `PreToolUse` (`hooks/hooks.json`) n'autorise dans
-  ces agents que des commandes shell de lecture (liste blanche). La session
-  principale et les autres agents ne sont pas concernés par ce hook.
+- Les agents de revue n'ont que `Bash` (+ `Agent` pour l'orchestrateur) ; un hook
+  `PreToolUse` (`hooks/hooks.json`) n'y laisse passer que les scripts de lecture de la
+  plateforme, surtout `repo-read.py`. Ailleurs, ce hook ne bloque rien : il vous demande
+  seulement de confirmer quand l'agent principal écrit que vous avez donné un accord.
 - Le verdict PASS / FAIL / INCOMPLETE est calculé par `scripts/quality-gate.py`,
   sans LLM.
 - Politiques : celles du dépôt analysé (`agent-platform/policies/`) si elles

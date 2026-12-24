@@ -240,7 +240,7 @@ def is_generated(text: str, markers: list[str]) -> bool:
 
 def scan(root: Path, policy: dict, ai_globs: list[str] | None = None,
          include_data: bool = False, secrets: SecretPatterns | None = None,
-         accepted: dict | None = None) -> tuple[list[dict], list[dict]]:
+         accepted: dict | None = None, digests: dict | None = None) -> tuple[list[dict], list[dict]]:
     """(auditable files with their text, excluded files with the reason).
 
     An excluded file that is source code, configuration, SQL or
@@ -250,6 +250,7 @@ def scan(root: Path, policy: dict, ai_globs: list[str] | None = None,
     the user's agreement: data files (include_data), and .env, key and
     credentials files (never). They are looked for first: a file of an
     excluded folder is not in a lot, but a reviewer could open it.
+    `digests` receives the sha256 of each file as it was just before it was checked.
     `secret_lines`: lines where a secret may be written; the files that the
     user `accepted` (keys) are treated as the others, and marked True there.
     """
@@ -290,6 +291,8 @@ def scan(root: Path, policy: dict, ai_globs: list[str] | None = None,
                     source and Path(rel).suffix.lower() in (".json", ".sql", ".xml", ".tfvars"), withheld=True)
             continue
         given = kind not in ("docs", "asset") and not aplib.match_any(rel, exc.get("derived_paths", []))  # to a reviewer
+        if digests is not None and size <= MAX_SCANNED:
+            digests[rel] = aplib.sha256_file(path)
         if has_private_key(path):
             exclude(rel, "holds a private key: only the secret scan reads it", given, withheld=True)
             continue
@@ -663,7 +666,7 @@ def build(root: Path, live: bool = False, commit: str | None = None, include_dat
     secrets = SecretPatterns(aplib.load_yaml(aplib.PLATFORM_DIR / "policies/security-policy.yaml"))
     asked = dict.fromkeys(include_flagged or [], False)
     files, excluded = scan(root, policy, ai.get("paths", []) + ai.get("uncertain_paths", []), include_data,
-                           secrets, asked)
+                           secrets, asked, digests := {})
     if unknown := sorted(p for p, flagged in asked.items() if not flagged):
         raise NotFlagged(", ".join(unknown))
     accepted = [f["path"] for f in files if f["path"] in asked]  # the others are not in a lot: documentation, vendored...
@@ -712,11 +715,13 @@ def build(root: Path, live: bool = False, commit: str | None = None, include_dat
         # exhaustive reviewers take every code, config, database and infra file)
         "orphans": orphans,
         "excluded": excluded,
+        # written apart (map-digests.json): repo-read.py refuses a file that changed since; none for a withheld file
+        "digests": {k: v for k, v in digests.items() if k not in {e["path"] for e in excluded if e.get("withheld")}},
     }
 
 
 # What one audit leaves and the next one must not read. The history stays.
-STALE = ["reports", "live", "lots", "app-map.json", "duplicates.json", "envelope.json", "closed", "live-cleaned.json"]
+STALE = ["reports", "live", "lots", "app-map.json", "duplicates.json", "envelope.json", "closed", "live-cleaned.json", "map-digests.json"]
 
 
 def reset(directory: Path, root: Path) -> None:
@@ -837,10 +842,12 @@ def main(argv=None) -> int:
         print(f"map-app: --include-flagged names a file that is not waiting for an agreement: {exc}", file=sys.stderr)
         return 3
     result["started_at"] = dt.datetime.now(dt.timezone.utc).strftime("%Y-%m-%dT%H%M%SZ")  # identifies this audit
+    digests = result.pop("digests")
     text = aplib.dump_json(result)
     if args.out:
         if args.new_audit:  # only now: a failure above keeps the previous audit
             reset(args.out.parent, root)
+        aplib.write_output(args.out.with_name("map-digests.json"), aplib.dump_json(digests), root)
         aplib.write_output(args.out, text, root)
         (args.out.parent / "closed").unlink(missing_ok=True)
         write_lots(result, args.out.parent / "lots", root)

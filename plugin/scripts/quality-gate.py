@@ -25,6 +25,7 @@ import argparse
 import datetime as dt
 import hashlib
 import json
+import os
 import re
 import subprocess
 import sys
@@ -296,7 +297,7 @@ def to_markdown(res: dict, exception_notes: list[str]) -> str:
 
 
 def main(argv: list[str] | None = None) -> int:
-    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap = argparse.ArgumentParser(allow_abbrev=False, description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--root", type=Path, default=None)
     ap.add_argument("--reports", type=Path, required=True, help="directory of <agent>.json reports")
     ap.add_argument("--commit", required=True, help="SHA of the analysed commit")
@@ -340,6 +341,10 @@ def main(argv: list[str] | None = None) -> int:
     if errs:  # programming error: never emit an unvalidated verdict
         print("internal error, gate output invalid: " + "; ".join(errs), file=sys.stderr)
         return 3
+    for given in filter(None, (args.out, args.markdown)):  # a reviewer may start this script: never on another file
+        if ".agent-reports" not in Path(os.path.abspath(given)).parts:
+            print(f"refused: {given} is not in a .agent-reports folder", file=sys.stderr)
+            return 3
     out = args.out or (args.reports / "quality-gate.json")
     aplib.write_output(out, aplib.dump_json(res), root)
     md = to_markdown(res, exc_notes)

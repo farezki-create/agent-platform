@@ -95,7 +95,7 @@ class PluginRuntimeTest(unittest.TestCase):
         return json.loads(r.stdout)
 
     def gate(self, reports_dir: Path, sha: str) -> tuple[int, dict]:
-        out = reports_dir / "gate.json"
+        out = reports_dir / ".agent-reports/gate.json"
         r = run([sys.executable, self.script("quality-gate.py"), "--root", str(self.repo.path),
                  "--reports", str(reports_dir), "--commit", sha, "--base", self.base, "--head", "HEAD",
                  "--out", str(out)])

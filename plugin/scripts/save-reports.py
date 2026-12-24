@@ -2,8 +2,9 @@
 """Persist review reports returned by agents, then validate them.
 
 Accepts on stdin (or --input) either one report object, a list of reports or
-an envelope {"reports": [...]} and writes each verbatim (canonical JSON) to
-<dir>/<agent>.json. Nothing is repaired or completed: invalid reports are
+an envelope {"reports": [...]} and writes each (canonical JSON) to
+<dir>/<agent>.json. Its texts lose the values that look like a secret or
+personal data; nothing else is changed, repaired or completed: invalid reports are
 still written so that the Quality Gate reports them as INVALID (fail closed).
 
   save-reports.py --dir .agent-reports --input reviewer-output.json
@@ -68,14 +69,27 @@ def lot_refusal(reports: list, agent: str, lot: int, directory: Path, schema: di
     return None
 
 
-def hide_secrets(report, patterns: list) -> int:
-    """Replace, in the texts of a report, what looks like a secret or personal data. Number of replacements."""
+def hide_secrets(report) -> int:
+    """Replace, in the texts of a report, what looks like a secret or personal data. Number of replacements.
+
+    Same masks as repo-read.py: they were written for code, so the code that proves a finding stays.
+    """
     counts: dict[str, int] = {}
+    masks, patterns = aplib.load_script("repo-read").Masks(), aplib.report_patterns()
+
+    def hide(value):
+        if isinstance(value, list):
+            return [hide(v) for v in value]
+        if not isinstance(value, str):
+            return value
+        masked = masks.apply("", value)
+        counts["masked"] = counts.get("masked", 0) + max(0, masked.count("<masked>") - value.count("<masked>"))
+        return aplib.scrub(masked, patterns, counts)
     if isinstance(report, dict):
         for where in [report, *(f for k in ("findings", "checks_executed") for f in (report.get(k) or [])
                                 if isinstance(report.get(k), list) and isinstance(f, dict))]:
             for field in TEXTS & set(where):
-                where[field] = aplib.scrub(where[field], patterns, counts)
+                where[field] = hide(where[field])
     return sum(counts.values())
 
 
@@ -111,9 +125,8 @@ def main(argv=None) -> int:
         if len(set(map(str, names))) != len(names):
             print("refused: two reports of the same agent in one answer", file=sys.stderr)
             return 1
-        patterns = aplib.scrub_patterns(aplib.load_yaml(aplib.PLATFORM_DIR / "policies" / "security-policy.yaml"))
         for rep in reports:
-            hidden = hide_secrets(rep, patterns)
+            hidden = hide_secrets(rep)
             agent = rep.get("agent") if isinstance(rep, dict) else None
             if not isinstance(agent, str) or not AGENT_RX.match(agent) or agent in RESERVED:
                 print(f"refused report with invalid agent name: {agent!r}", file=sys.stderr)

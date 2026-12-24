@@ -271,7 +271,7 @@ def evaluate(audit_dir: Path, app_map: dict, policy: dict, review_policy: dict, 
         for chk in rep["checks_executed"]:
             if source == CHECK_OWNER.get(chk["name"], "static-analysis"):
                 statuses.setdefault(chk["name"], []).append(chk["status"])
-            if source in TIER0 or chk.get("tool"):
+            if source in TIER0:  # a check that a model says it ran proves nothing
                 checks_out.append({"name": chk["name"], "status": chk["status"], "source": source,
                                    "details": (chk.get("details") or "").splitlines()[0][:300] if chk.get("details") else ""})
     for name in review_policy["quality_gate"].get("mandatory_checks", []):

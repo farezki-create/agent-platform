@@ -19,9 +19,11 @@ shell or another tool would read:
 - a file is read only if git knows it (tracked, or new and not ignored), or if
   it is in .agent-reports or among the documents of the platform; never through
   a symbolic link;
-- .env, key and credentials files are named, never opened, in any commit;
-- during an audit, only the files that its map has checked are read, and other
-  versions of the files are not;
+- .env, key, credentials and data files (csv, dump, seed, large JSON...) are named,
+  never opened, in any commit; a data file is read only during an audit, if the
+  user agreed (/audit asks);
+- during an audit, only the files that its map has checked are read, as they
+  were then, and other versions of the files are not;
 - values that look like a secret are replaced by <masked>, before the search:
   known forms only, a secret written in another way is shown.
 Exit code: 0 answer, 1 nothing found, 3 refused (the reason is written).
@@ -30,6 +32,7 @@ from __future__ import annotations
 
 import argparse
 import difflib
+import hashlib
 import json
 import os
 import re
@@ -49,6 +52,7 @@ MAX_SHOWN = 500         # line of a search, a message...
 MAX_BYTES = 5_000_000
 MAX_SECONDS = 50
 MASK = "<masked>"
+DATA = "data file: it may hold real data, and is read only in an audit where the user agreed"
 REPORTS = ".agent-reports"
 AUDIT = f"{REPORTS}/audit"
 DOCUMENTS = ("schemas", "policies", "registry", "skills")  # of the platform
@@ -117,14 +121,16 @@ class Repo:
         if not top:
             raise Refused("not in a git repository")
         self.root = Path(top).resolve()
+        home = next((p for p in (cwd, *cwd.parents) if os.path.lexists(p / ".git")), None)
+        if self.root != home:  # core.worktree
+            raise Refused(f"the configuration of git names another folder than {home}")
         self._masks: Masks | None = None
         self._known: dict[str, str] | None = None
         self._load_audit()
 
     def git_bytes(self, *args: str, check: bool = True) -> bytes:
         # nothing that starts a program named by a configuration: monitor of files, signature, conversion
-        p = subprocess.run(["git", "-c", "core.fsmonitor=false", "-c", "log.showSignature=false", "-c", "core.quotePath=false",
-                            *args], cwd=self.root, env=self.env, stdin=subprocess.DEVNULL, capture_output=True, check=False)
+        p = subprocess.run(["git", *args], cwd=self.root, env=aplib.git_env(self.root, self.env), stdin=subprocess.DEVNULL, capture_output=True, check=False)
         if p.returncode and check:
             raise Refused(f"git {args[0]}: {clean(p.stderr.decode(errors='replace').strip())[-200:]}")
         return b"" if p.returncode else p.stdout
@@ -137,6 +143,7 @@ class Repo:
         self.audit = False
         self.checked: set[str] = set()
         self.withheld: set[str] = set()
+        self.digests: dict[str, str] = {}
         folder = self.root / AUDIT
         if not os.path.lexists(folder / "app-map.json"):
             return
@@ -147,6 +154,7 @@ class Repo:
             self.withheld = {key(e["path"]) for e in m["excluded"] if e.get("withheld")}
             self.checked = {key(e["path"]) for e in m["excluded"] if not e.get("withheld") and not e.get("unscanned")}
             self.checked |= {key(f) for lot in m["lots"] for f in lot["files"]}
+            self.digests = {key(k): v for k, v in json.loads((folder / "map-digests.json").read_text(encoding="utf-8")).items()}
             stale = m["commit_sha"] != self.git("rev-parse", "HEAD", check=False).strip()
         except (OSError, ValueError, AttributeError, KeyError, TypeError):
             raise Refused(f"{AUDIT}/app-map.json cannot be read: the main agent runs map-app.py again") from None
@@ -167,6 +175,11 @@ class Repo:
     def secret_name(path: str) -> bool:
         return aplib.is_secret_file(path) or bool(_GIT_PRIVATE.search(path))
 
+    def data_name(self, path: str, size: int) -> None:
+        """Outside an audit nobody asked the user whether data may go to the provider of the model."""
+        if not self.audit and aplib.is_data(path, size):
+            raise Refused(DATA)
+
     def refusal(self, path: str) -> str | None:
         """Why this file of the working tree is not opened."""
         if self.secret_name(path) or key(path) in self.withheld:
@@ -178,7 +191,15 @@ class Repo:
         if self.audit and key(path) not in self.checked:
             return ("the audit map does not list this file as checked for secrets, or the repository has another commit since: "
                     "it is not read")
-        return self._link(path)
+        if why := self._link(path):
+            return why
+        try:
+            self.data_name(path, (self.root / path).stat().st_size)
+        except Refused as why:
+            return str(why)
+        except OSError:
+            return "cannot be read"
+        return None
 
     def _link(self, path: str) -> str | None:
         full = self.root / path
@@ -217,6 +238,8 @@ class Repo:
         names = set()
         for place in places:
             if key(place) == REPORTS or key(place).startswith(REPORTS + "/"):
+                if why := self._link(place):  # its names are not those of the repository
+                    raise Refused(f"{clean(place)[:120]}: {why}")
                 for base, dirs, files in os.walk(self.root / place):
                     dirs.sort()
                     names |= {(Path(base) / f).relative_to(self.root).as_posix() for f in files}
@@ -251,7 +274,10 @@ class Repo:
         try:
             if (self.root / path).stat().st_size > MAX_BYTES:
                 raise Refused("too large")
-            return self.decode((self.root / path).read_bytes())
+            data = (self.root / path).read_bytes()
+            if self.audit and not key(path).startswith(REPORTS + "/") and hashlib.sha256(data).hexdigest() != self.digests.get(key(path)):
+                raise Refused("changed since the map of the audit checked it: it is not read")
+            return self.decode(data)
         except OSError as exc:
             raise Refused(f"cannot be read ({exc.strerror})") from None
 
@@ -271,7 +297,9 @@ class Repo:
     def blob(self, sha: str, path: str) -> str:
         if self.secret_name(path):
             raise Refused("withheld from reviewers (secrets or data)")
-        if int(self.git("cat-file", "-s", sha)) > MAX_BYTES:
+        size = int(self.git("cat-file", "-s", sha))
+        self.data_name(path, size)
+        if size > MAX_BYTES:
             raise Refused("too large")
         return self.mask(path, self.decode(self.git_bytes("cat-file", "blob", sha)))
 
@@ -294,9 +322,11 @@ def files(repo: Repo, args):
         yield clean(f) + (f"   [not readable: {why}]" if why else "")
 
 
-def document(path: str) -> str | None:
-    """A document of the platform (schema, skill...), outside the repository when the platform is a plugin."""
+def document(path: str, root: Path) -> str | None:
+    """A document of the platform (schema, skill...) when it is a plugin; else it is a file of the repository."""
     home = aplib.PLATFORM_DIR.resolve()
+    if home.is_relative_to(root):
+        return None
     full = Path(os.path.normpath(path))
     if not full.is_absolute() or not full.is_relative_to(home) or full.relative_to(home).parts[:1] not in [(d,) for d in DOCUMENTS]:
         return None
@@ -323,10 +353,11 @@ def read(repo: Repo, args):
                     raise Refused("no such file in this commit")
                 text = repo.blob(entry[2], path)
             else:
-                text = document(given)
+                text, path = document(given, repo.root), given
                 if text is None:
                     path = repo.place(given)
-                    text = repo.mask(path, repo.raw(path))
+                    text = repo.raw(path)
+                text = repo.mask(path, text)
         except Refused as why:
             raise Refused(f"{clean(given)[:200]}: {why}") from None
         lines = lines_of(text)
@@ -353,10 +384,7 @@ def search(repo: Repo, args):
     skipped = 0
     for f in repo.select(paths, args.glob):
         try:
-            raw = repo.raw(f)
-            if not any(rx.search(line) for line in lines_of(raw)):
-                continue
-            lines = lines_of(repo.mask(f, raw))  # a match inside a masked value is not a match
+            lines = lines_of(repo.mask(f, repo.raw(f)))  # the pattern never sees a masked value: neither result nor duration tells it
         except Refused:
             skipped += 1
             continue
@@ -466,8 +494,8 @@ def diff(repo: Repo, args):
 def show(repo: Repo, args):
     sha = repo.commit(args.commit)
     parents, _, rest = repo.git("show", "-s", "--no-color", "--date=short", "--format=%P%x00commit %H%nauthor %an%ndate %ad%n%n%B", sha).partition("\0")
-    for line in lines_of(repo.mask("message", rest)):
-        yield clean(line)
+    for line in lines_of(repo.mask("message", rest)):  # with a mark: a message cannot imitate the lines of this tool
+        yield f"    | {clean(line)}"
     first = parents.split()[:1]
     if len(parents.split()) > 1:
         yield "[merge: compared with its first parent]"
@@ -540,7 +568,16 @@ def parser() -> argparse.ArgumentParser:
     p = action("commit", "full identifier of a commit")
     p.add_argument("ref", nargs="?", default="HEAD")
     p.add_argument("--base", metavar="REF", help="also give the common ancestor with this commit")
+    ap.actions = sub.choices
     return ap
+
+
+def arguments(argv: list[str]) -> argparse.Namespace:
+    """Paths and options in any order (argparse alone refuses `search x -i src`)."""
+    ap = parser()
+    if argv and argv[0] in ap.actions:
+        return ap.actions[argv[0]].parse_intermixed_args(argv[1:], argparse.Namespace(action=argv[0]))
+    return ap.parse_args(argv)
 
 
 def too_long(*_):
@@ -548,7 +585,7 @@ def too_long(*_):
 
 
 def main(argv=None) -> int:
-    args = parser().parse_args(argv)
+    args = arguments(sys.argv[1:] if argv is None else argv)
     if hasattr(signal, "SIGALRM"):
         signal.signal(signal.SIGALRM, too_long)
         signal.alarm(MAX_SECONDS)

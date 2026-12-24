@@ -6,6 +6,7 @@ cannot be influenced by a model.
 """
 from __future__ import annotations
 
+import functools
 import hashlib
 import json
 import os
@@ -526,9 +527,33 @@ def print_actions(actions: list[tuple[str, str]], dry_run: bool) -> None:
 # --------------------------------------------------------------------------- #
 # Git
 # --------------------------------------------------------------------------- #
+@functools.lru_cache(maxsize=32)
+def _git_settings(root: str) -> tuple:
+    """Settings that keep git from starting a program named by the configuration of the repository."""
+    p = subprocess.run(["git", "-C", root, "config", "-z", "--name-only", "--get-regexp", r"^filter\..*\.(clean|smudge|process|required)$"],
+                       capture_output=True, text=True, check=False)
+    filters = [(n, "false" if n.endswith(".required") else "") for n in dict.fromkeys(p.stdout.split("\0")) if n]
+    return (("core.fsmonitor", "false"), ("log.showSignature", "false"), ("core.quotePath", "false"), *filters)
+
+
+def git_env(root: Path, env: dict | None = None) -> dict:
+    """Environment of a git command that starts no monitor, no conversion filter and checks no signature.
+
+    Environment and not `-c`: the name of a filter may hold any character.
+    """
+    env = dict(os.environ if env is None else env)
+    first = int(env["GIT_CONFIG_COUNT"]) if env.get("GIT_CONFIG_COUNT", "").isdigit() else 0
+    settings = _git_settings(str(root))
+    for n, (name, value) in enumerate(settings, start=first):
+        env[f"GIT_CONFIG_KEY_{n}"], env[f"GIT_CONFIG_VALUE_{n}"] = name, value
+    return {**env, "GIT_CONFIG_COUNT": str(first + len(settings))}
+
+
 def git(root: Path, *args: str, check: bool = True) -> str:
+    if args[0] in ("diff", "log", "show"):
+        args = (args[0], "--no-ext-diff", "--no-textconv", *args[1:])
     proc = subprocess.run(
-        ["git", "-C", str(root), *args],
+        ["git", "-C", str(root), *args], env=git_env(root),
         capture_output=True, text=True, check=False,
     )
     if check and proc.returncode != 0:
@@ -710,6 +735,7 @@ DATA_EXT = {".tfvars", ".csv", ".tsv", ".jsonl", ".ndjson", ".dump", ".ldif", ".
 _PACKED = re.compile(r"(?i)(\.(bak|old|orig|save|backup|swp|gz|bz2|xz|zst)|~)+$")
 _LOG = re.compile(r"(?i)\.log(?:[._-]\d+)*$")  # app.log.1, app.log.2026-01-31
 _DATA_PATH = re.compile(r"(?i)(^|/)(data|datasets?|seeds?|dumps?|exports?|backups?)/|(^|[/._-])(seeds?|dump|export|backup)([._-][^/]*)?$")
+_LOCK = re.compile(r"(?i)(^|/)(package-lock|npm-shrinkwrap|packages\.lock|composer\.lock|deno\.lock|bun\.lock)(\.json)?$")
 DATA_MIN_BYTES = 200_000  # a JSON or XML file this large is data, wherever it is
 
 
@@ -718,7 +744,7 @@ def is_data(path: str, size: int = 0) -> bool:
     ext = Path(path).suffix.lower()
     if ext in DATA_EXT or _LOG.search(path):
         return True
-    if ext not in (".json", ".sql", ".xml") or match_any(path, ["**/migrations/**", "**/migration/**"]):
+    if ext not in (".json", ".sql", ".xml") or _LOCK.search(path) or match_any(path, ["**/migrations/**", "**/migration/**"]):
         return False
     return bool(_DATA_PATH.search(path)) or (ext != ".sql" and size > DATA_MIN_BYTES)
 
@@ -789,6 +815,12 @@ def scrub_patterns(security_policy: dict) -> list[tuple]:
     """(name, pattern, replacement: text or function). The key block goes first: its header alone is a secret pattern."""
     return [("private-key-block", PEM, "<secret>")] + [(p["id"], re.compile(p["regex"]), "<secret>")
             for p in security_policy.get("secret_patterns", [])] + _SCRUBBERS
+
+
+def report_patterns() -> list[tuple]:
+    """For a text that quotes code: personal data and complete secrets, but not what is ordinary in code
+    (`token = req.query.token`, `0.0.0.0`, `?page=${n}`)."""
+    return [s for s in _SCRUBBERS if s[0] in ("jwt", "url-password", "row-values", "email", "nir", "card", "phone")]
 
 
 def scrub(value, patterns: list[tuple], counts: dict[str, int] | None = None):

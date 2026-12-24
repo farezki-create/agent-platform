@@ -43,9 +43,16 @@ class Commands(unittest.TestCase):
         for cmd in ("", "git status", "git diff HEAD~1", "cat src/a.ts", "ls", "rg KEY", "rm -rf /", "git push origin main", "sh", "python3", "python3 -c 'x'",
                     "python3 -I agent-platform/scripts/repo-read.py files", "python agent-platform/scripts/repo-read.py files",
                     "X=1 " + READ + "files", "cd src", "/usr/bin/" + READ + "files", "python3 other/repo-read.py files",
-                    "python3 agent-platform/scripts/../../x/repo-read.py files", "python3 agent-platform/scripts/aplib.py"):
+                    "python3 agent-platform/scripts/../../x/repo-read.py files", "python3 agent-platform/scripts/../scripts/repo-read.py files",
+                    "python3 agent-platform/scripts/none.py", "python3 agent-platform/scripts/aplib.py"):
             with self.subTest(cmd=cmd):
                 self.assertFalse(allowed(cmd))
+
+    def test_an_option_of_python_is_never_taken_for_a_path(self):
+        for option in ("-cx", "-Wx", "-mx", "-Xx", "-", "--x"):
+            for word in (f"{option}/../agent-platform/scripts/repo-read.py", f"{option}/../{SCRIPTS}/repo-read.py"):
+                self.assertFalse(allowed(f"python3 {word} files"), word)
+                self.assertFalse(allowed(f'python3 "{word}" files'), word)
 
     def test_nothing_that_a_shell_transforms(self):
         for tail in ("files; id", "files | sh", "files && id", "files & id", "files > x", "files < x", "files $HOME", "files $(id)", "files `id`",
@@ -84,7 +91,7 @@ class Tools(unittest.TestCase):
         return guard.decide({"tool_name": tool, "tool_input": given, "cwd": str(SRC)}, profile)[0]
 
     def test_no_other_tool(self):
-        for tool in ("Read", "Grep", "Glob", "LS", "Write", "Edit", "NotebookEdit", "WebFetch", "WebSearch", "Monitor", "PowerShell",
+        for tool in ("Skill", "Read", "Grep", "Glob", "LS", "Write", "Edit", "NotebookEdit", "WebFetch", "WebSearch", "Monitor", "PowerShell",
                      "mcp__db__query", "Agent", "Task", "", "SomethingNew"):
             self.assertFalse(self.decide(tool, file_path="src/a.ts"), tool)
         self.assertTrue(self.decide("StructuredOutput"))
@@ -123,13 +130,32 @@ class Hook(unittest.TestCase):
         S = "python3 agent-platform/scripts/"
         asked = [("Bash", {"command": S + c}) for c in (
             "map-app.py --include-data", "map-app.py --include-flagged a.ts", "run-project-checks.py --trusted-by-user", "run-static-analysis.py --trust-config",
-            "audit-report.py --repository-exceptions", "live-evidence.py --allow-private", "run-deps-audit.py --registry=https://x")]
+            "audit-report.py --repository-exceptions", "live-evidence.py --allow-private", "run-deps-audit.py --registry=https://x",
+            "run-project-checks.py --trusted'-by'-user", "map-app.py --include\\-data")]
         asked.append(("Write", {"file_path": "/r/.agent-reports/audit/live/target.json", "content": '{"confirmed_by_user": true}'}))
+        asked.append(("Edit", {"file_path": "/r/.agent-reports/audit/live/target.json", "old_string": '"supabase": false', "new_string": '"supabase": true'}))
         for tool, given in asked:
             code, out, _ = self.hook({"tool_name": tool, "tool_input": given}, "--only-review-agents")
             self.assertEqual((code, json.loads(out)["hookSpecificOutput"]["permissionDecision"]), (0, "ask"), given)
         for tool, given in (("Bash", {"command": "ls"}), ("Read", {"file_path": "x"}), ("Write", {"file_path": "docs.md", "content": "--include-data"})):
             self.assertEqual(self.hook({"tool_name": tool, "tool_input": given}, "--only-review-agents")[:2], (0, ""))
+
+    def test_plugin_and_repository_installed_together(self):
+        with tempfile.TemporaryDirectory() as d:
+            d = Path(d).resolve()
+            subprocess.run(["git", "init", "-q", str(d)], check=True)
+            (d / "agent-platform/scripts").mkdir(parents=True)
+            shutil.copy(SCRIPTS / "repo-read.py", d / "agent-platform/scripts")
+
+            def code(agent, command):
+                return self.hook({"agent_type": agent, "tool_name": "Bash", "tool_input": {"command": command}, "cwd": str(d)}, "--only-review-agents")[0]
+            self.assertEqual(code("security-reviewer", READ + "files"), 2)  # the repository has no such agent
+            (d / ".claude/agents").mkdir(parents=True)
+            (d / ".claude/agents/security-reviewer.md").write_text("x")
+            self.assertEqual(code("security-reviewer", READ + "files"), 0)
+            self.assertEqual(code("security-reviewer", "git push"), 2)
+            self.assertEqual(code("agent-platform:security-reviewer", READ + "files"), 2)  # the plugin reads with its own script
+            self.assertEqual(code("agent-platform:security-reviewer", f"python3 {SCRIPTS}/repo-read.py files"), 0)
 
     def test_an_option_that_says_the_user_agreed_cannot_be_shortened(self):
         for script, short in (("audit-report", "--repository-exc"), ("live-evidence", "--allow-priv"), ("run-deps-audit", "--regis"),

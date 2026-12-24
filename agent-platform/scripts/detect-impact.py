@@ -198,7 +198,7 @@ def route(changes: list[dict], policy: dict, full: bool = False,
 
 
 def main(argv: list[str] | None = None) -> int:
-    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap = argparse.ArgumentParser(allow_abbrev=False, description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--root", type=Path, default=None, help="repository root (default: auto)")
     ap.add_argument("--base", help="base ref (merge-base is used: BASE...HEAD)")
     ap.add_argument("--head", help="head ref (default HEAD)")
