@@ -13,7 +13,10 @@
 **Exception unique, `/audit live`** : après confirmation de la cible par
 l'utilisateur, l'agent principal (jamais un agent de revue) lit l'application en
 service avec les seules opérations de `policies/audit-policy.yaml#live`. Aucune
-écriture, aucune ligne des tables métier, aucun secret. Cette politique vient
+écriture, aucune requête sur les tables métier, aucun secret demandé. Risques qui
+restent : un journal accepté par l'utilisateur peut contenir des données de
+personnes, que le modèle lit avant le nettoyage ; les résultats des connecteurs
+sont recopiés par un modèle. Cette politique vient
 toujours de la plateforme : un dépôt audité ne peut pas la remplacer.
 
 ## Matrice de routage

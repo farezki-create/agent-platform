@@ -4,7 +4,7 @@
 Inputs (directory written by the /audit workflow):
   <dir>/app-map.json                  from map-app.py (required reviewers, lots)
   <dir>/reports/<agent>--<lot>.json   one review report per lot
-  <dir>/reports/static-analysis.json, project-checks.json, live-evidence.json
+  <dir>/reports/static-analysis.json, deps-audit.json, project-checks.json, live-evidence.json
 Output: <dir>/audit.json (+ Markdown), and a summary kept in <dir>/history/
 so that the next audit can be compared with this one.
 
@@ -14,15 +14,17 @@ What a model cannot influence:
 - a domain whose reviewer did not deliver a valid report has NO score (it is
   never presented as good), and the audit is PARTIAL;
 - a file counts as read only if the report of its lot lists it in
-  `scope.files`; the files that were not read are listed;
+  `scope.files` (a declaration of the reviewer: it is not proof of a reading);
+  the files not declared, and the source files excluded from the lots, are
+  listed and make the audit PARTIAL;
 - a check that did not run is shown as SKIPPED, never as passed;
 - exceptions come only from agent-platform/policies/exceptions.yaml;
 - duplicates: reviewers work in parallel and may describe one defect several
   times. The main agent may group them in <dir>/duplicates.json
   ({"groups": [["code-reviewer#1:CR-001", "saas-product-reviewer#1:SAAS-003"]]},
   names given by --list). A group is accepted only between different sources
-  and on one file; the merged finding keeps the highest severity and lists
-  every title, so grouping can neither lower a severity nor hide a finding.
+  and on one file; the most severe finding speaks for the group, whole, and
+  every title is listed, so grouping can neither lower a severity nor hide a finding.
 
 Exit code 0 when the report is written (an audit is not a merge gate);
 with --strict, 2 when the audit is PARTIAL.
@@ -33,13 +35,17 @@ import argparse
 import datetime as dt
 import hashlib
 import json
+import re
 import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import aplib  # noqa: E402
 
-TIER0 = ["static-analysis", "project-checks", "live-evidence"]
+UNKNOWN = "inconnu"
+CONTEXT = {"platform_version": "version de la plateforme", "policy_version": "politique d'audit",
+           "harness": "outil", "model": "modèle"}
+TIER0 = ["static-analysis", "deps-audit", "project-checks", "live-evidence"]
 EFFORT_RANK = {"S": 0, "M": 1, "L": 2, None: 3}
 CONFIDENCE_RANK = {"HIGH": 0, "MEDIUM": 1, "LOW": 2}
 BUCKET = {"CRITICAL": "NOW", "HIGH": "NOW", "MEDIUM": "NEXT", "LOW": "LATER", "INFO": "LATER"}
@@ -67,20 +73,36 @@ def score_of(findings: list[dict], scoring: dict) -> tuple[int, float]:
     return round(100 / (1 + penalty / float(scoring.get("scale", 50)))), round(penalty, 1)
 
 
+HEAD_FIELDS = ["fingerprint", "domain", "severity", "category", "title", "file", "line", "finding_type", "confidence",
+               "evidence", "impact", "recommendation"]
+
+
+def strength(f: dict) -> tuple:
+    """Sort key: the finding that speaks for a group of duplicates comes first."""
+    return (aplib.SEVERITY_RANK[f["severity"]], f["finding_type"] != "CONFIRMED", CONFIDENCE_RANK[f["confidence"]])
+
+
+def reviewers_of(f: dict) -> set[str]:
+    return {re.sub(r"#\d+$", "", s.rsplit(":", 1)[0]) for s in f["sources"]}
+
+
 def merge_into(cur: dict, other: dict) -> None:
-    """Merge a duplicate: strongest severity, type and confidence win; nothing is lost."""
-    cur["sources"] = sorted(set(cur["sources"]) | set(other["sources"]))
-    cur["also"] = sorted((set(cur["also"]) | set(other["also"]) | {other["title"]}) - {cur["title"]})
-    if aplib.SEVERITY_RANK[other["severity"]] < aplib.SEVERITY_RANK[cur["severity"]]:
-        cur["severity"] = other["severity"]
-    if other["finding_type"] == "CONFIRMED":
-        cur["finding_type"] = "CONFIRMED"
-    if CONFIDENCE_RANK[other["confidence"]] < CONFIDENCE_RANK[cur["confidence"]]:
-        cur["confidence"] = other["confidence"]
-    if EFFORT_RANK[other["effort"]] > EFFORT_RANK[cur["effort"]] and other["effort"] or not cur["effort"]:
-        cur["effort"] = other["effort"]
+    """Merge a duplicate into `cur`.
+
+    The most severe finding speaks for the group, whole: its title, evidence
+    and CONFIRMED / POTENTIAL stay together, so that a confirmed minor
+    finding never makes a critical hypothesis look confirmed.
+    """
+    titles = set(cur["also"]) | set(other["also"]) | {cur["title"], other["title"]}
+    place = (cur["file"], cur["line"]) if cur["file"] else (other["file"], other["line"])
+    if strength(other) < strength(cur):
+        cur.update({k: other[k] for k in HEAD_FIELDS})
     if not cur["file"]:
-        cur["file"], cur["line"] = other["file"], other["line"]
+        cur["file"], cur["line"] = place
+    cur["sources"] = sorted(set(cur["sources"]) | set(other["sources"]))
+    cur["also"] = sorted(titles - {cur["title"]})
+    if other["effort"] and (not cur["effort"] or EFFORT_RANK[other["effort"]] > EFFORT_RANK[cur["effort"]]):
+        cur["effort"] = other["effort"]
     # an exception covers one exact finding: never extend it to a duplicate
     cur["excepted"] = cur["excepted"] and other["excepted"]
 
@@ -107,14 +129,14 @@ def apply_groups(findings: list[dict], groups, notes: list[dict]) -> list[dict]:
                 members.append(owner[s])
         if len(members) < 2:
             continue
-        reviewers = [r for m in members for r in {s.rsplit(":", 1)[0] for s in m["sources"]}]
+        reviewers = [r for m in members for r in reviewers_of(m)]
         if len(reviewers) != len(set(reviewers)):
             refuse(f"deux constats du même relecteur ({', '.join(group)})")
             continue
         if len({m["file"] for m in members if m["file"]}) > 1:
             refuse(f"fichiers différents ({', '.join(group)})")
             continue
-        members.sort(key=lambda m: (aplib.SEVERITY_RANK[m["severity"]], m["file"] is None))
+        members.sort(key=strength)
         head = members[0]
         for m in members[1:]:
             merge_into(head, m)
@@ -141,8 +163,9 @@ def load_report(path: Path, schema: dict, agent: str, commit: str) -> tuple[dict
 
 
 def evaluate(audit_dir: Path, app_map: dict, policy: dict, review_policy: dict, schema: dict,
-             exceptions: dict[str, dict], previous: dict | None, today: dt.date) -> dict:
+             exceptions: dict[str, dict], previous: dict | None, today: dt.date, context: dict | None = None) -> dict:
     commit = app_map["commit_sha"]
+    context = context or dict.fromkeys(CONTEXT, UNKNOWN)
     reports_dir = audit_dir / "reports"
     scoring = policy["scoring"]
     domains_cfg: dict[str, dict] = policy["domains"]
@@ -221,30 +244,28 @@ def evaluate(audit_dir: Path, app_map: dict, policy: dict, review_policy: dict, 
 
     # ---------------- findings: merge, deduplicate --------------------------
     merged: dict[str, dict] = {}
-    by_place: dict[tuple, str] = {}
+    by_place: dict[tuple, list[dict]] = {}
     for source, rep in valid:
         for f in rep["findings"]:
             fp = gate.fingerprint(f)
             domain = domain_of.get(f["category"], "quality")
-            place = (domain, f["file"], f["line"]) if f["file"] and f["line"] else None
-            key = fp if fp in merged else by_place.get(place) if place else None
-            src = f"{source}:{f['id']}"
-            if key is None:
-                merged[fp] = {
-                    "fingerprint": fp, "domain": domain, "severity": f["severity"], "category": f["category"],
-                    "title": f["title"], "file": f["file"], "line": f["line"],
-                    "finding_type": f.get("finding_type", "CONFIRMED"), "confidence": f["confidence"],
-                    "effort": f.get("effort"), "evidence": f["evidence"][:1000], "impact": f["impact"],
-                    "recommendation": f["recommendation"], "sources": [src], "also": [],
-                    "excepted": fp in exceptions,
-                }
-                if place:
-                    by_place[place] = fp
-                continue
-            merge_into(merged[key], {
-                "sources": [src], "also": [], "title": f["title"], "severity": f["severity"],
+            new = {
+                "fingerprint": fp, "domain": domain, "severity": f["severity"], "category": f["category"],
+                "title": f["title"], "file": f["file"], "line": f["line"],
                 "finding_type": f.get("finding_type", "CONFIRMED"), "confidence": f["confidence"],
-                "effort": f.get("effort"), "file": f["file"], "line": f["line"], "excepted": fp in exceptions})
+                "effort": f.get("effort"), "evidence": f["evidence"][:1000], "impact": f["impact"],
+                "recommendation": f["recommendation"], "sources": [f"{source}:{f['id']}"], "also": [],
+                "excepted": fp in exceptions,
+            }
+            here = by_place.setdefault((domain, f["file"], f["line"]), []) if f["file"] and f["line"] else []
+            # same place, another reviewer: the same defect. The same reviewer
+            # reporting two findings on one line means two defects.
+            same = merged.get(fp) or next((m for m in here if not reviewers_of(m) & reviewers_of(new)), None)
+            if same is None:
+                merged[fp] = new
+                here.append(new)
+            else:
+                merge_into(same, new)
     unique = list(merged.values())
     dup_path = audit_dir / "duplicates.json"
     if dup_path.exists():
@@ -299,6 +320,10 @@ def evaluate(audit_dir: Path, app_map: dict, policy: dict, review_policy: dict, 
             g_grade, capped = cap, True
 
     # ---------------- completeness -----------------------------------------
+    unread_source = [e["path"] for e in app_map.get("excluded", []) if e.get("unread_source")]
+    if unread_source:
+        reasons.append(f"{len(unread_source)} fichier(s) de code, de configuration ou de base de données lu(s) par personne "
+                       "(trop volumineux, générés ou dans un dossier de construction)")
     to_read = sorted({p for lot in app_map["lots"] for p in lot["files"]})
     read = {p for lot, src in zip(app_map["lots"], lots_out) for p in lot["files"] if p not in src["unread"]}
     coverage = round(100 * len(read) / len(to_read), 1) if to_read else 100.0
@@ -309,7 +334,10 @@ def evaluate(audit_dir: Path, app_map: dict, policy: dict, review_policy: dict, 
     comparison = None
     if previous:
         prev_domains = {d["id"]: d for d in previous.get("domains", [])}
+        before = previous.get("context") or {}
         comparison = {
+            "warnings": [f"{label} : {before.get(key, UNKNOWN)} → {context[key]}" for key, label in CONTEXT.items()
+                         if before.get(key, UNKNOWN) != context[key]],
             "previous_commit": previous.get("commit_sha"), "previous_date": previous.get("generated_on"),
             "global_score_delta": (g_score - previous["global"]["score"])
             if g_score is not None and previous.get("global", {}).get("score") is not None else None,
@@ -324,7 +352,7 @@ def evaluate(audit_dir: Path, app_map: dict, policy: dict, review_policy: dict, 
     return {
         "schema": "audit-report/1", "commit_sha": commit, "generated_on": today.isoformat(),
         "policy_version": int(policy.get("version", 1)), "live": bool(app_map.get("live")),
-        "completeness": completeness,
+        "context": context, "completeness": completeness,
         "global": {"score": g_score, "grade": g_grade, "capped": capped},
         "domains": domains_out, "lots": lots_out, "findings": findings, "counts": counts,
         "top_priorities": [f["rank"] for f in active[:int(scoring.get("top_priorities", 10))]],
@@ -335,14 +363,27 @@ def evaluate(audit_dir: Path, app_map: dict, policy: dict, review_policy: dict, 
 # --------------------------------------------------------------------------- #
 # Markdown
 # --------------------------------------------------------------------------- #
-def _cell(text) -> str:
-    return str(text).replace("|", "\\|").replace("\n", " ")
+def _txt(text) -> str:
+    """Free text (written by a model, a tool or the audited code) shown as text.
+
+    One line, no HTML, no link, no image, no table cell: the content of the
+    audited repository must not be able to shape the report.
+    """
+    s = " ".join(str(text).split())
+    s = s.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
+    s = re.sub(r"([\\`*_\[\]|~])", r"\\\1", s)
+    s = s.replace("://", ":&#47;&#47;")
+    return re.sub(r"(?i)\bwww\.", "www&#46;", s)
+
+
+def _code(text) -> str:
+    return "`" + " ".join(str(text).split()).replace("`", "'").replace("|", "¦") + "`"
 
 
 def _loc(f: dict) -> str:
     if not f["file"]:
         return "—"
-    return f"`{f['file']}:{f['line']}`" if f["line"] else f"`{f['file']}`"
+    return _code(f"{f['file']}:{f['line']}" if f["line"] else f["file"])
 
 
 def _signed(n) -> str:
@@ -356,12 +397,13 @@ def to_markdown(res: dict, app_map: dict, policy: dict) -> str:
            f"- Commit : `{res['commit_sha']}` · date : {res['generated_on']}",
            "- Périmètre : " + ("code et application en service" if res["live"] else "code uniquement"),
            f"- Complétude : **{'COMPLET' if comp['status'] == 'COMPLETE' else 'PARTIEL'}** — "
-           f"{comp['files_read']} fichier(s) lu(s) par au moins un relecteur sur {comp['files_to_read']} ({comp['coverage_pct']} %)",
+           f"{comp['files_read']} fichier(s) déclaré(s) lu(s) par au moins un relecteur sur {comp['files_to_read']} ({comp['coverage_pct']} %)",
+           "- Contexte : " + ", ".join(f"{label} {_txt(res['context'][key])}" for key, label in CONTEXT.items()),
            "- Constats (hors exceptions) : " + ", ".join(f"{k} {v}" for k, v in res["counts"].items())]
     if g["capped"]:
         out.append(f"- Note globale plafonnée à {g['grade']} : au moins un constat critique confirmé.")
     if comp["reasons"]:
-        out += ["", "> **Audit partiel.** Les notes ci-dessous ne couvrent pas :"] + [f"> - {r}" for r in comp["reasons"]]
+        out += ["", "> **Audit partiel.** Les notes ci-dessous ne couvrent pas :"] + [f"> - {_txt(r)}" for r in comp["reasons"]]
     out += ["", "## Notes par domaine", "",
             "| Domaine | Note | Score | Critiques | Élevés | Moyens | Faibles | État |", "|---|---|---|---|---|---|---|---|"]
     for d in res["domains"]:
@@ -372,7 +414,11 @@ def to_markdown(res: dict, app_map: dict, policy: dict) -> str:
     if cmp_:
         out += ["", "## Évolution depuis l'audit précédent", "",
                 f"Audit précédent : `{str(cmp_['previous_commit'])[:12]}` du {cmp_['previous_date']}. "
-                f"Note globale : {cmp_['previous_global_score']} → {g['score']} ({_signed(cmp_['global_score_delta'])}).", "",
+                f"Note globale : {cmp_['previous_global_score']} → {g['score']} ({_signed(cmp_['global_score_delta'])}).", ""]
+        if cmp_["warnings"]:
+            out += ["> Comparaison à prendre avec prudence, les conditions ont changé — "
+                    + " ; ".join(_txt(w) for w in cmp_["warnings"]) + ".", ""]
+        out += [
                 "| Domaine | Avant | Maintenant | Écart |", "|---|---|---|---|"]
         labels = {d["id"]: d["label"] for d in res["domains"]}
         for d in cmp_["domains"]:
@@ -390,12 +436,12 @@ def to_markdown(res: dict, app_map: dict, policy: dict) -> str:
         out.append("Aucun constat.")
     for i, f in enumerate(top, start=1):
         kind = "confirmé" if f["finding_type"] == "CONFIRMED" else "à vérifier"
-        out += [f"### {i}. [{f['severity']}] {f['title']}", "",
+        out += [f"### {i}. [{f['severity']}] {_txt(f['title'])}", "",
                 f"- Domaine : {labels.get(f['domain'], f['domain'])} · {kind} · effort : {f['effort'] or 'non estimé'} · {_loc(f)}",
-                f"- Impact : {f['impact']}", f"- Recommandation : {f['recommendation']}",
-                f"- Sources : {', '.join(f['sources'])}"]
+                f"- Impact : {_txt(f['impact'])}", f"- Recommandation : {_txt(f['recommendation'])}",
+                f"- Sources : {_txt(', '.join(f['sources']))}"]
         if f["also"]:
-            out.append(f"- Aussi décrit comme : {' ; '.join(f['also'])}")
+            out.append(f"- Aussi décrit comme : {_txt(' ; '.join(f['also']))}")
         out.append("")
 
     active = [f for f in res["findings"] if not f["excepted"]]
@@ -406,29 +452,29 @@ def to_markdown(res: dict, app_map: dict, policy: dict) -> str:
         out += [f"### {title} — {len(rows)}", ""]
         if rows:
             out += ["| # | Sévérité | Domaine | Constat | Emplacement | Type | Effort |", "|---|---|---|---|---|---|---|"]
-            out += [f"| {f['rank']} | {f['severity']} | {_cell(labels.get(f['domain'], f['domain']))} | {_cell(f['title'])} | "
+            out += [f"| {f['rank']} | {f['severity']} | {_txt(labels.get(f['domain'], f['domain']))} | {_txt(f['title'])} | "
                     f"{_loc(f)} | {'confirmé' if f['finding_type'] == 'CONFIRMED' else 'à vérifier'} | {f['effort'] or '—'} |"
                     for f in rows]
         out.append("")
     quick = [f for f in active if f["effort"] == "S" and f["severity"] in ("CRITICAL", "HIGH", "MEDIUM")]
     if quick:
         out += ["### Gains rapides (effort faible, sévérité moyenne ou plus)", ""]
-        out += [f"- #{f['rank']} [{f['severity']}] {f['title']} — {_loc(f)}" for f in quick[:20]] + [""]
+        out += [f"- #{f['rank']} [{f['severity']}] {_txt(f['title'])} — {_loc(f)}" for f in quick[:20]] + [""]
     excepted = [f for f in res["findings"] if f["excepted"]]
     if excepted:
-        out += ["### Exceptions acceptées (hors notes)", ""] + [f"- [{f['severity']}] {f['title']} — {_loc(f)}" for f in excepted] + [""]
+        out += ["### Exceptions acceptées (hors notes)", ""] + [f"- [{f['severity']}] {_txt(f['title'])} — {_loc(f)}" for f in excepted] + [""]
 
     out += ["## Contrôles automatiques", ""]
     if res["checks"]:
         out += ["| Contrôle | Résultat | Source | Détail |", "|---|---|---|---|"]
-        out += [f"| `{c['name']}` | {c['status']} | {c['source']} | {_cell(c['details'])} |" for c in res["checks"]]
+        out += [f"| {_code(c['name'])} | {c['status']} | {c['source']} | {_txt(c['details'])} |" for c in res["checks"]]
     else:
         out.append("Aucun contrôle automatique n'a été exécuté.")
-    out += ["", "## Couverture de lecture", "", "| Lot | État | Fichiers lus |", "|---|---|---|"]
+    out += ["", "## Couverture de lecture", "", "| Lot | État | Fichiers déclarés lus |", "|---|---|---|"]
     out += [f"| `{lot['id']}` | {lot['state']} | {lot['files_read']} / {lot['files']} |" for lot in res["lots"]]
     unread = sorted({p for lot in res["lots"] for p in lot["unread"]})
     if unread:
-        out += ["", f"Fichiers d'un lot non lus ({len(unread)}) :", ""] + [f"- `{p}`" for p in unread[:60]]
+        out += ["", f"Fichiers d'un lot non lus ({len(unread)}) :", ""] + [f"- {_code(p)}" for p in unread[:60]]
         if len(unread) > 60:
             out.append(f"- … et {len(unread) - 60} autres (voir `audit.json`)")
     capped = {a: len(v) for a, v in app_map.get("unassigned", {}).items()}
@@ -436,13 +482,17 @@ def to_markdown(res: dict, app_map: dict, policy: dict) -> str:
         out += ["", "Fichiers au-delà du plafond d'un relecteur spécialisé (lus par les relecteurs exhaustifs) : "
                 + ", ".join(f"`{a}` {n}" for a, n in sorted(capped.items())) + "."]
     exc = app_map.get("excluded", [])
-    big = [e for e in exc if e["reason"].startswith("too large")]
-    out += ["", f"Fichiers exclus de la lecture : {len(exc)} (générés, ressources, documentation)."]
-    if big:
-        out += ["Fichiers trop volumineux pour être lus en entier :"] + [f"- `{e['path']}`" for e in big[:30]]
+    source = [e for e in exc if e.get("unread_source")]
+    out += ["", f"Fichiers exclus de la lecture : {len(exc)}, dont {len(source)} de code, de configuration, de base de "
+            "données ou d'infrastructure (les autres : ressources, documentation, fichiers dérivés)."]
+    if source:
+        out += ["", "Code ou configuration que personne n'a lu :", ""]
+        out += [f"- {_code(e['path'])} — {_txt(e['reason'])}" for e in source[:60]]
+        if len(source) > 60:
+            out.append(f"- … et {len(source) - 60} autres (voir `app-map.json`)")
     out += ["", "## Ce qui n'a pas été vérifié", ""]
     lims = res["limitations"]
-    out += [f"- ({item['source']}) {item['text']}" for item in lims[:80]] or ["Aucune limite signalée."]
+    out += [f"- ({_txt(item['source'])}) {_txt(item['text'])}" for item in lims[:80]] or ["Aucune limite signalée."]
     if len(lims) > 80:
         out.append(f"- … et {len(lims) - 80} autres (voir `audit.json`)")
     inv = app_map.get("inventory", {})
@@ -452,7 +502,7 @@ def to_markdown(res: dict, app_map: dict, policy: dict) -> str:
                 f"- Pages : {len(inv.get('pages', []))} · points d'API : {len(inv.get('api_endpoints', []))} · "
                 f"Edge Functions : {len(inv.get('edge_functions', []))}",
                 f"- Tables : {len(db.get('tables', []))} · sans RLS dans les migrations : "
-                f"{', '.join(db.get('tables_without_rls', [])[:20]) or 'aucune'}",
+                f"{_txt(', '.join(db.get('tables_without_rls', [])[:20])) or 'aucune'}",
                 f"- Services externes : {', '.join(inv.get('external_services', [])) or '—'}",
                 f"- Variables d'environnement utilisées : {len(inv.get('environment_variables', []))}",
                 f"- Tests : {inv.get('tests', {}).get('test_files', 0)} fichier(s) de test pour "
@@ -464,7 +514,8 @@ def to_markdown(res: dict, app_map: dict, policy: dict) -> str:
             f"score = 100 / (1 + pénalités / {s['scale']}), pénalités "
             + ", ".join(f"{k} {v}" for k, v in s["penalties"].items())
             + f", un constat « à vérifier » compte pour {s['potential_factor']}. "
-            "Un domaine sans rapport valide n'a pas de note. Les constats sont rédigés par des modèles : "
+            "Un domaine sans rapport valide n'a pas de note. La lecture d'un fichier est déclarée par le relecteur, "
+            "elle n'est pas prouvée. Les constats sont rédigés par des modèles : "
             "un constat « à vérifier » est une hypothèse, pas un fait._"]
     return "\n".join(out) + "\n"
 
@@ -472,7 +523,7 @@ def to_markdown(res: dict, app_map: dict, policy: dict) -> str:
 # --------------------------------------------------------------------------- #
 def history_entry(res: dict) -> dict:
     return {"schema": "audit-history/1", "commit_sha": res["commit_sha"], "generated_on": res["generated_on"],
-            "global": res["global"], "counts": res["counts"], "completeness": res["completeness"]["status"],
+            "context": res["context"], "global": res["global"], "counts": res["counts"], "completeness": res["completeness"]["status"],
             "domains": [{"id": d["id"], "score": d["score"], "grade": d["grade"], "status": d["status"]}
                         for d in res["domains"]]}
 
@@ -513,6 +564,8 @@ def main(argv=None) -> int:
     ap.add_argument("--no-history", action="store_true", help="do not record this audit")
     ap.add_argument("--list", action="store_true",
                     help="only print the findings, one per line, to prepare duplicates.json")
+    ap.add_argument("--harness", default=UNKNOWN, help="tool that ran the audit, as declared (comparison between audits)")
+    ap.add_argument("--model", default=UNKNOWN, help="model of the reviewers, as declared")
     ap.add_argument("--strict", action="store_true", help="exit 2 when the audit is PARTIAL")
     ap.add_argument("--today", help="ISO date of the audit (tests)")
     args = ap.parse_args(argv)
@@ -538,10 +591,14 @@ def main(argv=None) -> int:
     exceptions, exc_notes = gate._load_exceptions(paths["exceptions"], today)
 
     history = args.history_dir or (args.dir / "history")
-    name = f"{today.isoformat()}-{app_map['commit_sha'][:12]}.json"
+    # one entry per audit: running the report again for the same audit replaces its entry
+    stamp = f"{today.isoformat()}T000000Z" if args.today or not app_map.get("started_at") else app_map["started_at"]
+    name = f"{stamp}-{app_map['commit_sha'][:12]}.json"
     previous = aplib.load_json(args.previous) if args.previous else latest_history(history, name)
 
-    res = evaluate(args.dir, app_map, policy, review_policy, schema, exceptions, previous, today)
+    res = evaluate(args.dir, app_map, policy, review_policy, schema, exceptions, previous, today, {
+        "platform_version": str(aplib.load_yaml(paths["agents_registry"]).get("platform_version", UNKNOWN)),
+        "policy_version": str(policy.get("version", 1)), "harness": args.harness[:80], "model": args.model[:80]})
     if args.list:
         for f in sorted(res["findings"], key=lambda f: (str(f["file"]), f["line"] or 0)):
             print(f"{' + '.join(f['sources'])} | {f['severity']} | {f['file'] or '-'}:{f['line'] or '-'} | {f['title']}")

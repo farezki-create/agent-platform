@@ -10,13 +10,18 @@ listed in agent-platform/policies/audit-policy.yaml#live:
   error logs...);
 - SQL queries run verbatim: catalogue and statistics only, never a row of a
   business table (each one is re-checked here before it is printed);
-- one HTTP GET on the public address (`--probe`).
+- a few HTTP GET on the confirmed public address (`--probe`).
 
 Each result is saved as <dir>/live/<operation-id>.json. `--validate` then
-checks that the user confirmed the target, removes personal data and secrets
-from the evidence, and writes a review report (agent `live-evidence`, tier 0)
-with one check per operation (an operation that was not collected is SKIPPED,
-never PASSED) and the findings that follow mechanically from the evidence.
+checks that the user confirmed the target, removes secrets and personal
+identifiers of known formats from the evidence, and DELETES from <dir>/live
+every file it cannot vouch for (unexpected name, undeclared source, invalid or
+too large content, no confirmation): after it, the folder holds only cleaned
+files, which is what the reviewer reads. The cleaning is partial: a name or a
+free text about a person is not recognised. The report (agent `live-evidence`,
+tier 0) has one check per operation (an operation that was not collected is
+SKIPPED, never PASSED) and the findings that follow mechanically from the
+evidence. It is INCOMPLETE when an operation failed or nothing was collected.
 
   live-evidence.py --plan                      # what may be collected, and how to save it
   live-evidence.py --sql sql-rls-policies      # the exact SQL of one query
@@ -27,10 +32,14 @@ from __future__ import annotations
 
 import argparse
 import datetime as dt
+import ipaddress
 import json
 import re
+import shutil
+import socket
 import sys
 import urllib.error
+import urllib.parse
 import urllib.request
 from pathlib import Path
 
@@ -38,13 +47,6 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import aplib  # noqa: E402
 
 ID_RX = re.compile(r"^[a-z0-9]+(-[a-z0-9]+)*$")
-SCRUBBERS = [
-    ("jwt", re.compile(r"\beyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]+"), "<jwt>"),
-    ("bearer", re.compile(r"(?i)\bbearer\s+[A-Za-z0-9._~+/=-]{16,}"), "Bearer <token>"),
-    ("email", re.compile(r"\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b"), "<email>"),
-    ("ip", re.compile(r"\b(?:(?:25[0-5]|2[0-4]\d|1?\d?\d)\.){3}(?:25[0-5]|2[0-4]\d|1?\d?\d)\b"), "<ip>"),
-]
-
 
 def load_policy() -> tuple[dict, dict]:
     paths = aplib.platform_paths(aplib.DEFAULT_ROOT)
@@ -59,7 +61,7 @@ def operations(policy: dict, sources: list[str] | None = None) -> list[dict]:
             continue
         for op in cfg.get("operations", []):
             out.append({"id": op["id"], "source": source, "kind": "probe" if source == "http" else "connector",
-                        "what": op["what"]})
+                        "what": op["what"], "logs": bool(op.get("logs"))})
         for q in cfg.get("sql", []):
             out.append({"id": q["id"], "source": source, "kind": "sql", "what": q["what"], "sql": q["sql"],
                         "finding": q.get("finding")})
@@ -78,56 +80,120 @@ def plan_markdown(policy: dict) -> str:
     for source, cfg in live["sources"].items():
         out += [f"## `{source}` — {cfg['label']}", ""]
         for op in cfg.get("operations", []):
-            out.append(f"- `{op['id']}` — {op['what']}")
+            out.append(f"- `{op['id']}`{' (journal)' if op.get('logs') else ''} — {op['what']}")
         for q in cfg.get("sql", []):
             out += [f"- `{q['id']}` — {q['what']} SQL exact :", "", "  ```sql", f"  {q['sql']}", "  ```"]
         out.append("")
     out += ["Avant toute collecte : `live/target.json`, après confirmation explicite de l'utilisateur :",
-            '`{"confirmed_by_user": true, "sources": ["supabase", ...], "targets": {"supabase": "<projet>", ...}}`.', ""]
+            '`{"confirmed_by_user": true, "sources": ["supabase", ...], "targets": {"supabase": "<projet>",',
+            '"http": "https://..."}, "read_only": {"supabase": true}, "logs_accepted": false}`.', "",
+            "- `read_only` : `true` seulement si le connecteur est réellement en lecture seule et limité au projet",
+            "  confirmé. Sans cela, les sources qui exécutent du SQL ne sont pas collectées.",
+            "- `logs_accepted` : `true` seulement si l'utilisateur accepte que des journaux, lus par le modèle avant",
+            "  tout nettoyage, soient collectés. Jamais par défaut, surtout pour des données de santé.",
+            f"- Une preuve de plus de {live.get('max_age_hours', 24)} h est refusée : la collecte et le contrôle se suivent.", ""]
     return "\n".join(out)
 
 
 # --------------------------------------------------------------------------- #
 # HTTP probe
 # --------------------------------------------------------------------------- #
+MAX_HOPS = 5
+
+
+class ProbeRefused(ValueError):
+    """The address is not one the user confirmed, or is not a public one."""
+
+
 class _NoRedirect(urllib.request.HTTPRedirectHandler):
-    def redirect_request(self, *args, **kwargs):  # noqa: D401 - stop at the first response
+    def redirect_request(self, *args, **kwargs):  # every hop is checked by _follow
         return None
 
 
-def _get(url: str, follow: bool, timeout: int):
-    handlers = [] if follow else [_NoRedirect()]
-    opener = urllib.request.build_opener(*handlers)
+def _host(url: str) -> str:
+    return (urllib.parse.urlsplit(url).hostname or "").lower().rstrip(".")
+
+
+def _same_site(a: str, b: str) -> bool:
+    return a.removeprefix("www.") == b.removeprefix("www.")
+
+
+def check_address(url: str, confirmed_host: str, allow_private: bool = False) -> None:
+    try:
+        parts = urllib.parse.urlsplit(url)
+        port = parts.port
+    except ValueError as exc:
+        raise ProbeRefused("invalid address") from exc
+    host = _host(url)
+    if parts.scheme not in ("http", "https") or not host:
+        raise ProbeRefused("the address must start with http:// or https://")
+    if parts.username or parts.password:
+        raise ProbeRefused("an address with credentials is refused")
+    if not _same_site(host, confirmed_host):
+        raise ProbeRefused(f"{host} is not the address confirmed by the user ({confirmed_host})")
+    if allow_private:
+        return
+    try:
+        addresses = {info[4][0] for info in socket.getaddrinfo(host, port or 443, type=socket.SOCK_STREAM)}
+    except OSError:
+        if urllib.request.getproxies():  # the proxy resolves the name; the host was confirmed by the user
+            return
+        raise ProbeRefused(f"{host} cannot be resolved") from None
+    if any(not ipaddress.ip_address(a.split("%")[0]).is_global for a in addresses):
+        raise ProbeRefused(f"{host} is a private or local address (use --allow-private if the user asked for it)")
+
+
+def _get(url: str, timeout: int):
+    opener = urllib.request.build_opener(_NoRedirect())
     req = urllib.request.Request(url, headers={"User-Agent": "agent-platform-audit"}, method="GET")
     try:
         resp = opener.open(req, timeout=timeout)
-    except urllib.error.HTTPError as err:  # 3xx without follow, 4xx, 5xx: still an answer
+    except urllib.error.HTTPError as err:  # 3xx, 4xx, 5xx: still an answer
         resp = err
-    return resp.status, resp.geturl(), resp.headers
+    with resp:
+        return resp.status, resp.headers
 
 
-def probe(url: str, timeout: int = 15) -> dict:
-    if not re.match(r"https?://[^\s/]+", url):
-        raise ValueError("the address must start with http:// or https://")
+def _follow(url: str, confirmed_host: str, allow_private: bool, timeout: int):
+    """(status, final address, headers) after at most MAX_HOPS redirects inside the confirmed site."""
+    for _ in range(MAX_HOPS + 1):
+        check_address(url, confirmed_host, allow_private)
+        status, headers = _get(url, timeout)
+        location = headers.get("Location")
+        if status not in (301, 302, 303, 307, 308) or not location:
+            return status, url, headers
+        url = urllib.parse.urljoin(url, location)
+    raise ProbeRefused(f"more than {MAX_HOPS} redirects")
+
+
+def _public(url: str) -> str:
+    """Address without query nor fragment (they may hold a token)."""
+    return urllib.parse.urlunsplit(urllib.parse.urlsplit(url)._replace(query="", fragment=""))
+
+
+def probe(url: str, confirmed: str, allow_private: bool = False, timeout: int = 15) -> dict:
+    host = _host(confirmed if "://" in confirmed else f"https://{confirmed}")
+    check_address(url, host, allow_private)
     ev: dict = {"id": "http-probe", "collected_at": dt.datetime.now(dt.timezone.utc).isoformat(timespec="seconds"),
-                "result": {"url": url}}
+                "result": {"url": _public(url)}}
     res = ev["result"]
     try:
-        status, final, headers = _get(url, follow=True, timeout=timeout)
-        res.update(status=status, final_url=final,
-                   headers={k.lower(): v for k, v in headers.items() if k.lower() != "set-cookie"},
+        status, final, headers = _follow(url, host, allow_private, timeout)
+        res.update(status=status, final_url=_public(final),
+                   headers={k.lower(): v for k, v in headers.items() if k.lower() not in ("set-cookie", "location")},
                    cookies=[re.sub(r"^([^=;]+)=[^;]*", r"\1=<redacted>", c) for c in headers.get_all("Set-Cookie") or []])
     except (urllib.error.URLError, OSError, ValueError) as exc:
         res["error"] = str(exc)[:300]
         return ev
     if final.startswith("https://"):
-        plain = "http://" + re.sub(r"^https?://", "", url)
+        # is the page really served in clear, whatever the number of redirects?
+        parts = urllib.parse.urlsplit(url)
         try:
-            status, _, headers = _get(plain, follow=False, timeout=timeout)
-            location = headers.get("Location") or ""
-            res["http_redirects_to_https"] = 300 <= status < 400 and location.startswith("https://")
-        except (urllib.error.URLError, OSError):
-            res["http_redirects_to_https"] = None  # port 80 closed: nothing is served in clear
+            status, last, _ = _follow(urllib.parse.urlunsplit(("http", parts.hostname, parts.path, "", "")),
+                                      host, allow_private, timeout)
+            res["served_over_http"] = 200 <= status < 300 and last.startswith("http://")
+        except (urllib.error.URLError, OSError, ValueError):
+            res["served_over_http"] = None  # port 80 closed or chain refused: not observed
     return ev
 
 
@@ -149,8 +215,8 @@ def probe_findings(res: dict, policy: dict) -> list[dict]:
         add("HIGH", "L'application est servie sans HTTPS", f"adresse finale : {res.get('final_url')}",
             "Les identifiants et les données circulent en clair.", "Servir l'application en HTTPS uniquement.",
             cwe="CWE-319")
-    elif res.get("http_redirects_to_https") is False:
-        add("HIGH", "La version HTTP ne redirige pas vers HTTPS", "GET http:// sans redirection vers https://",
+    elif res.get("served_over_http") is True:
+        add("HIGH", "La version HTTP ne redirige pas vers HTTPS", "la page est servie (2xx) en http://",
             "Un visiteur arrivant en HTTP reste sur une connexion non chiffrée.",
             "Rediriger tout le trafic HTTP vers HTTPS (301).", cwe="CWE-319")
     for rule in policy.get("http_probe", {}).get("headers", []):
@@ -179,37 +245,40 @@ def probe_findings(res: dict, policy: dict) -> list[dict]:
 # --------------------------------------------------------------------------- #
 # Validation
 # --------------------------------------------------------------------------- #
-def scrub(value, patterns: list[tuple[str, re.Pattern[str], str]], counts: dict[str, int]):
-    """Copy of `value` without secrets nor personal identifiers."""
-    if isinstance(value, str):
-        for name, rx, repl in patterns:
-            value, n = rx.subn(repl, value)
-            if n:
-                counts[name] = counts.get(name, 0) + n
-        return value
-    if isinstance(value, list):
-        return [scrub(v, patterns, counts) for v in value]
-    if isinstance(value, dict):
-        return {k: scrub(v, patterns, counts) for k, v in value.items()}
-    return value
-
-
 class _Blank(dict):
     def __missing__(self, key):
         return "?"
 
 
-def row_findings(op: dict, rows: list, limit: int) -> list[dict]:
+_BOOL = {"true": True, "t": True, "false": False, "f": False}
+
+
+def row_findings(op: dict, rows: list, limit: int) -> tuple[list[dict], int, str | None]:
+    """(findings, number of matching rows, error). A row without an expected column is an error, not a "no"."""
     tpl = op.get("finding")
-    if not tpl:
-        return []
-    out = []
-    where = tpl.get("where") or {}
-    for row in rows:
-        if not isinstance(row, dict) or any(row.get(k) != v for k, v in where.items()):
+    where = (tpl or {}).get("where") or {}
+    needed = set(where) | set(re.findall(r"\{(\w+)\}", tpl["title"] if tpl else ""))
+    out, matching = [], 0
+    for n, row in enumerate(rows, start=1):
+        if not isinstance(row, dict):
+            return [], 0, f"row {n} is not an object"
+        if missing := sorted(needed - set(row)):
+            return [], 0, f"row {n}: missing column(s) {', '.join(missing)}"
+        if not tpl:
             continue
+        hit = True
+        for key, expected in where.items():
+            value = row[key]
+            if isinstance(expected, bool):
+                value = _BOOL.get(value.lower(), value) if isinstance(value, str) else value
+                if not isinstance(value, bool):
+                    return [], 0, f"row {n}: column {key} is not a boolean"
+            hit = hit and value == expected
+        if not hit:
+            continue
+        matching += 1
         if len(out) >= limit:
-            break
+            continue
         f = {"severity": tpl["severity"], "category": tpl["category"],
              "title": tpl["title"].format_map(_Blank({k: str(v) for k, v in row.items()}))[:300],
              "evidence": f"{op['id']} : {json.dumps(row, ensure_ascii=False, default=str)}"[:1000],
@@ -219,7 +288,56 @@ def row_findings(op: dict, rows: list, limit: int) -> list[dict]:
             if tpl.get(key):
                 f[key] = tpl[key]
         out.append(f)
-    return out
+    return out, matching, None
+
+
+_SQL_VALUES = re.compile(r"/\*.*?(?:\*/|\Z)|--[^\n]*|'(?:[^']|'')*(?:'|\Z)|\$([A-Za-z_]\w*)?\$.*?(?:\$\1\$|\Z)", re.S)
+
+
+def without_values(sql: str) -> str:
+    """SQL text without comments nor literals: pg_stat_statements keeps the first in full, sometimes the second."""
+    return _SQL_VALUES.sub(lambda m: " " if m.group(0).startswith(("/*", "--")) else "'?'", sql)
+
+
+def _read_json(path: Path, max_bytes: int):
+    """(data, error) of an evidence file; a link or a huge file is never read."""
+    if path.is_symlink() or not path.is_file():
+        return None, "not a regular file"
+    if path.stat().st_size > max_bytes:
+        return None, f"evidence larger than {max_bytes} bytes: collect less (errors only, fewer lines)"
+    try:
+        return json.loads(path.read_text(encoding="utf-8")), None
+    except (OSError, ValueError, RecursionError) as exc:
+        return None, f"not valid JSON: {type(exc).__name__}"  # never quote the content
+
+
+def _age_error(value, max_hours: float) -> str | None:
+    try:
+        when = dt.datetime.fromisoformat(str(value).replace("Z", "+00:00"))
+    except ValueError:
+        return 'missing or invalid "collected_at" (ISO date and time)'
+    if when.tzinfo is None:
+        when = when.replace(tzinfo=dt.timezone.utc)
+    hours = (dt.datetime.now(dt.timezone.utc) - when).total_seconds() / 3600
+    if hours > max_hours or hours < -24:  # up to one day ahead: a local time without its zone
+        return f"collected_at is not within the last {max_hours:g} h: collect it again"
+    return None
+
+
+def confirmed_target(live_dir: Path, live: dict, max_bytes: int) -> dict | None:
+    data, _ = _read_json(live_dir / "target.json", max_bytes)
+    if not isinstance(data, dict) or data.get("confirmed_by_user") is not True:
+        return None
+    raw = data.get("sources") if isinstance(data.get("sources"), list) else []
+    return {
+        "confirmed_by_user": True,
+        "sources": [s for s in live["sources"] if s in raw],
+        "targets": {k: str(v) for k, v in data["targets"].items() if k in live["sources"]}
+        if isinstance(data.get("targets"), dict) else {},
+        "read_only": {k: v is True for k, v in data["read_only"].items() if k in live["sources"]}
+        if isinstance(data.get("read_only"), dict) else {},
+        "logs_accepted": data.get("logs_accepted") is True,
+    }
 
 
 def validate(audit_dir: Path, policy: dict, security_policy: dict, commit: str | None) -> dict:
@@ -229,83 +347,124 @@ def validate(audit_dir: Path, policy: dict, security_policy: dict, commit: str |
     checks: list[dict] = []
     limitations: list[str] = []
     incomplete: list[str] = []
-
-    target = None
-    try:
-        target = json.loads((live_dir / "target.json").read_text(encoding="utf-8"))
-    except (OSError, json.JSONDecodeError):
-        pass
-    if not isinstance(target, dict) or target.get("confirmed_by_user") is not True:
-        incomplete.append("live/target.json is missing or the user did not confirm the target")
-        target = {}
-    sources = [s for s in target.get("sources", []) if s in live["sources"]]
-    checks.append({"name": "live-target-confirmed", "status": "PASSED" if not incomplete else "FAILED",
-                   "mandatory": True, "details": ", ".join(sources) or "no source"})
-    try:
-        skipped = json.loads((live_dir / "skipped.json").read_text(encoding="utf-8"))
-        skipped = skipped if isinstance(skipped, dict) else {}
-    except (OSError, json.JSONDecodeError):
-        skipped = {}
-
-    patterns = [(p["id"], re.compile(p["regex"]), "<secret>") for p in security_policy.get("secret_patterns", [])]
-    patterns += SCRUBBERS
+    patterns = aplib.scrub_patterns(security_policy)
     redactions: dict[str, int] = {}
     max_bytes = int(live.get("max_evidence_bytes", 500_000))
     limit = int(live.get("max_findings_per_query", 50))
+    if live_dir.is_symlink():
+        raise ValueError(f"{live_dir} is a symbolic link: refused")
+    keep: dict[str, object] = {}  # file name -> cleaned content; everything else is deleted
 
+    def clean(value):
+        return aplib.scrub(value, patterns, redactions)
+
+    target = confirmed_target(live_dir, live, max_bytes)
+    if target is None:
+        incomplete.append("live/target.json is missing or the user did not confirm the target")
+        target = {"sources": [], "read_only": {}, "logs_accepted": False}
+    else:
+        keep["target.json"] = clean(target)
+        if not target["sources"]:
+            incomplete.append("target.json names no known source")
+    sources = target["sources"]
+    checks.append({"name": "live-target-confirmed", "status": "FAILED" if "target.json" not in keep else "PASSED",
+                   "mandatory": True, "details": ", ".join(sources) or "no source"})
+    skipped, _ = _read_json(live_dir / "skipped.json", max_bytes)
+    skipped = {str(k): str(v)[:300] for k, v in clean(skipped).items()} if isinstance(skipped, dict) and sources else {}
+    if skipped:
+        keep["skipped.json"] = skipped
+
+    failed: list[str] = []
     for op in operations(policy, sources):
         path = live_dir / f"{op['id']}.json"
         check = {"name": f"live-{op['id']}", "tool": op["source"], "mandatory": False}
-        if not path.exists():
-            reason = str(skipped.get(op["id"]) or "not collected")[:300]
+
+        def fail(why: str) -> None:
+            checks.append({**check, "status": "ERROR", "details": why[:300]})
+            limitations.append(f"{op['id']} : preuve refusée et supprimée ({why[:200]}).")
+            failed.append(op["id"])
+
+        refused = None
+        if live["sources"][op["source"]].get("requires_read_only") and not target["read_only"].get(op["source"]):
+            refused = "accès en lecture seule limité au projet non attesté"
+        elif op.get("logs") and not target["logs_accepted"]:
+            refused = "lecture des journaux non acceptée par l'utilisateur"
+        if refused or not path.exists():
+            reason = refused or skipped.get(op["id"]) or "not collected"
             checks.append({**check, "status": "SKIPPED", "details": reason})
             limitations.append(f"{op['id']} : non collecté ({reason}).")
             continue
-        if path.stat().st_size > max_bytes:
-            checks.append({**check, "status": "ERROR",
-                           "details": f"evidence larger than {max_bytes} bytes: collect less (errors only, fewer lines)"})
+        data, error = _read_json(path, max_bytes)
+        if error is None and (not isinstance(data, dict) or data.get("id") != op["id"]):
+            error = 'expected an object with "id" equal to the operation id'
+        error = error or _age_error(data.get("collected_at"), float(live.get("max_age_hours", 24)))
+        if error:
+            fail(error)
             continue
-        try:
-            data = json.loads(path.read_text(encoding="utf-8"))
-        except (json.JSONDecodeError, UnicodeDecodeError) as exc:
-            checks.append({**check, "status": "ERROR", "details": f"not valid JSON: {exc}"[:300]})
-            continue
-        if not isinstance(data, dict) or data.get("id") != op["id"]:
-            checks.append({**check, "status": "ERROR", "details": 'expected an object with "id" equal to the operation id'})
-            continue
-        counts: dict[str, int] = {}
-        clean = scrub(data, patterns, counts)
-        if counts:
-            path.write_text(aplib.dump_json(clean), encoding="utf-8")
-            for k, v in counts.items():
-                redactions[k] = redactions.get(k, 0) + v
+        if op["kind"] == "sql" and isinstance(data.get("rows"), list):
+            for row in data["rows"]:
+                if isinstance(row, dict) and isinstance(row.get("query"), str):
+                    row["query"] = without_values(row["query"])
+        data = clean(data)
         if op["kind"] == "sql":
-            rows = clean.get("rows")
+            rows = data.get("rows")
             if not isinstance(rows, list):
-                checks.append({**check, "status": "ERROR", "details": 'a SQL result must be saved as "rows": [ {...}, ... ]'})
+                fail('a SQL result must be saved as "rows": [ {...}, ... ]')
                 continue
-            new = row_findings(op, rows, limit)
-            checks.append({**check, "status": "PASSED", "details": f"{len(rows)} row(s), {len(new)} finding(s)"})
-            findings += new
+            new, matching, error = row_findings(op, rows, limit)
+            if error:
+                fail(error)
+                continue
+            details = f"{len(rows)} row(s), {matching} finding(s)"
+            if matching > len(new):
+                limitations.append(f"{op['id']} : {matching} constats, seuls les {len(new)} premiers sont détaillés "
+                                   f"({matching - len(new)} autres dans la preuve).")
         elif op["kind"] == "probe":
-            res = clean.get("result") if isinstance(clean.get("result"), dict) else {}
-            if "error" in res or "status" not in res:
-                checks.append({**check, "status": "ERROR", "details": str(res.get("error", "no response"))[:300]})
+            res = data.get("result") if isinstance(data.get("result"), dict) else {}
+            status = res.get("status")
+            if "error" in res or not isinstance(status, int):
+                fail(str(res.get("error", "no response")))
+                continue
+            if not 200 <= status < 300:
+                fail(f"HTTP {status}: the page itself was not observed")
                 continue
             new = probe_findings(res, policy)
-            checks.append({**check, "status": "PASSED", "details": f"HTTP {res['status']}, {len(new)} finding(s)"})
-            findings += new
+            details = f"HTTP {status}, {len(new)} finding(s)"
         else:
-            checks.append({**check, "status": "PASSED", "details": "collected (interpreted by production-reviewer)"})
+            new, details = [], "collected (interpreted by production-reviewer)"
+        keep[path.name] = data
+        checks.append({**check, "status": "PASSED", "details": details})
+        findings += new
+
+    removed = []
+    for path in sorted(live_dir.iterdir()) if live_dir.is_dir() else []:
+        if path.name in keep:
+            path.write_text(aplib.dump_json(keep[path.name]), encoding="utf-8")
+        elif path.is_dir() and not path.is_symlink():
+            shutil.rmtree(path)
+            removed.append(path.name)
+        else:
+            path.unlink()
+            removed.append(path.name)
+    if removed:
+        limitations.append(f"{len(removed)} fichier(s) supprimé(s) du dossier de preuves car non vérifiable(s) : "
+                           + ", ".join(clean(n)[:80] for n in removed[:10]) + ".")
 
     for i, f in enumerate(findings, start=1):
         f.update(id=f"LIVE-{i:03d}", file=None, line=None,
                  confidence="HIGH" if f["finding_type"] == "CONFIRMED" else "MEDIUM",
                  blocking=f["severity"] in ("CRITICAL", "HIGH"), tool="live-evidence")
     if redactions:
-        limitations.append("Valeurs retirées des preuves avant lecture : "
+        limitations.append("Valeurs retirées des preuves avant leur lecture par le relecteur (formats connus seulement) : "
                            + ", ".join(f"{k} ({v})" for k, v in sorted(redactions.items())) + ".")
     collected = sum(1 for c in checks if c["status"] == "PASSED" and c["name"] != "live-target-confirmed")
+    if collected:
+        limitations.append("Les résultats des connecteurs ont été recopiés par un modèle : revérifier à la source "
+                           "avant d'agir sur un constat tiré de ces preuves.")
+    elif sources:
+        incomplete.append("no operation gave a usable result")
+    if failed:
+        incomplete.append(f"{len(failed)} operation(s) in error: {', '.join(failed[:10])}")
     status = "INCOMPLETE" if incomplete else ("FAIL" if any(f["blocking"] for f in findings) else "PASS")
     return {
         "schema_version": "1.0", "agent": "live-evidence", "tier": 0, "commit_sha": commit or "0000000",
@@ -324,6 +483,8 @@ def main(argv=None) -> int:
     ap.add_argument("--json", action="store_true", help="with --plan: machine-readable list")
     ap.add_argument("--sql", metavar="ID", help="print the exact SQL of one allowed query")
     ap.add_argument("--probe", metavar="URL", help="GET the public address and save its security headers")
+    ap.add_argument("--allow-private", action="store_true",
+                    help="with --probe: accept a local or private address (only if the user asked for it)")
     ap.add_argument("--validate", action="store_true", help="check and clean the evidence, write the report")
     ap.add_argument("--dir", type=Path, default=Path(".agent-reports/audit"), help="audit directory")
     ap.add_argument("--commit", help="audited commit (default: HEAD of the current repository)")
@@ -346,8 +507,12 @@ def main(argv=None) -> int:
         print(op["sql"])
         return 0
     if args.probe:
+        target = confirmed_target(args.dir / "live", policy["live"], 500_000)
+        if not target or "http" not in target["sources"] or not target["targets"].get("http"):
+            print('probe refused: live/target.json must confirm the source "http" and its address', file=sys.stderr)
+            return 3
         try:
-            ev = probe(args.probe)
+            ev = probe(args.probe, target["targets"]["http"], allow_private=args.allow_private)
         except ValueError as exc:
             print(str(exc), file=sys.stderr)
             return 3

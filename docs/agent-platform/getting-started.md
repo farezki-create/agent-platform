@@ -170,7 +170,8 @@ et `audit.json`. L'audit suivant s'y compare.
 Comment lire le rapport :
 
 - Un domaine sans rapport valide est « non évalué », **jamais noté**. Un fichier
-  non lu ou un lot sans réponse rend l'audit « PARTIEL ».
+  non lu ou un lot sans réponse rend l'audit « PARTIEL ». La lecture d'un fichier
+  est déclarée par le relecteur, elle n'est pas prouvée.
 - « confirmé » : démontré dans le code ou en service. « à vérifier » : plausible,
   à contrôler avant de corriger.
 - La note sert à suivre l'évolution d'une même application, pas à comparer deux
@@ -184,9 +185,13 @@ Mode `live` : la commande demande de confirmer le projet visé (Supabase, Vercel
 Sentry, URL publique), puis n'utilise que les opérations listées dans
 `audit-policy.yaml` : requêtes sur le catalogue PostgreSQL (jamais le contenu de
 vos tables), journaux, déploiements, erreurs, en-têtes HTTP. Les connecteurs
-correspondants doivent être branchés ; une source absente est « SKIPPED ». Les
-journaux sont filtrés (e-mails, adresses IP, jetons) au moment de la validation :
-ils passent donc avant cela par la conversation. **N'utilisez pas `live` sur une
+correspondants doivent être branchés ; une source absente est « SKIPPED ». La
+base n'est lue que si son connecteur est en lecture seule et limité au projet
+confirmé.
+
+Les journaux ne sont collectés que si vous l'acceptez. Ils sont nettoyés (e-mails,
+téléphones, adresses IP, jetons) au moment du contrôle : ils passent donc avant
+cela par le modèle, et un nom ou un texte libre n'est pas reconnu. **N'utilisez pas `live` sur une
 application contenant des données de santé ou autres données sensibles sans avoir
 vérifié que vous y êtes autorisé.**
 

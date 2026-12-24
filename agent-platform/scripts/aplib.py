@@ -486,7 +486,7 @@ def agents_for(registry: dict, mode: str) -> list[dict]:
 # Read-only SQL allowed against a live database (see audit-policy.yaml#live).
 _SQL_FORBIDDEN = set(
     "insert update delete drop alter create grant revoke truncate copy call do set vacuum refresh comment lock "
-    "into execute prepare listen notify reindex cluster analyze explain table with merge".split())
+    "into execute share prepare listen notify reindex cluster analyze explain table with merge".split())
 _SQL_NOT_CALLS = set(
     "exists in and or not where on any all from join select as by then when else case having over filter "
     "union except intersect distinct between is limit offset".split())
@@ -540,6 +540,65 @@ def readonly_sql_errors(sql: str, live_policy: dict) -> list[str]:
         elif nxt == "(" and re.match(r"[a-z_]", tok) and tok not in _SQL_NOT_CALLS and tok not in functions:
             errors.append(f"function '{tok}' is not allowed by the policy")
     return list(dict.fromkeys(errors))
+
+
+# Files that contain tests (shared by the application map and the project checks).
+TEST_GLOBS = ["**/*.test.*", "**/*.spec.*", "**/__tests__/**", "tests/**", "**/tests/**", "test/**",
+              "**/test/**", "spec/**", "**/*_spec.rb", "e2e/**", "**/e2e/**", "**/cypress/**",
+              "**/test_*.py", "**/*_test.py", "**/*_test.go", "**/*Test.java", "**/*Tests.cs"]
+
+
+# --------------------------------------------------------------------------- #
+# Cleaning of tool output and production evidence
+# --------------------------------------------------------------------------- #
+# Best effort: known formats only. A name or a free text about a person is not
+# recognised, which is why logs must be avoided when they may hold such data.
+_SCRUBBERS = [
+    ("jwt", re.compile(r"\beyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]+"), "<jwt>"),
+    ("bearer", re.compile(r"(?i)\bbearer\s+[A-Za-z0-9._~+/=-]{16,}"), "Bearer <token>"),
+    ("url-password", re.compile(r"(\b[a-z][a-z0-9+.-]*://[^\s:/@]*):[^\s@/]+@", re.I), r"\1:<secret>@"),
+    ("assigned-secret", re.compile(
+        r"(?i)([\w-]*(?:password|passwd|secret|token|api[_-]?key)[\w-]*[\"']?\s*[=:]\s*)[\"']?(?!<)[^\s\"',;<>]{6,}[\"']?"),
+     r"\1<secret>"),
+    ("row-values", re.compile(r"(?i)(Key \([^)]*\)=\().*?\)(?=\s|$|[.,;])"), r"\1<redacted>)"),
+    ("row-values", re.compile(r"(?i)(Failing row contains \().*"), r"\1<redacted>)"),
+    ("row-values", re.compile(r"(?i)(invalid input (?:syntax|value) for [^:\n]+: )\"[^\"]*\""), r"\1<redacted>"),
+    ("email", re.compile(r"\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b"), "<email>"),
+    ("ip", re.compile(r"\b(?:(?:25[0-5]|2[0-4]\d|1?\d?\d)\.){3}(?:25[0-5]|2[0-4]\d|1?\d?\d)\b"), "<ip>"),
+    ("ip", re.compile(r"(?i)(?<![\w:])(?:(?:[0-9a-f]{1,4}:){7}[0-9a-f]{1,4}"
+                      r"|(?:[0-9a-f]{1,4}:){1,6}(?::[0-9a-f]{1,4}){1,6})(?![\w:])"), "<ip>"),
+    ("phone", re.compile(r"(?<![\w.+-])(?:\+\d{1,3}(?:[ .-]?\d){8,12}|0[1-9](?:[ .-]?\d{2}){4})(?![\w.-])"), "<phone>"),
+]
+
+
+_SECRET_KEY = re.compile(r"(?i)(password|passwd|secret|token|api[_-]?key|authorization|cookie)$")
+
+
+def scrub_patterns(security_policy: dict) -> list[tuple[str, re.Pattern[str], str]]:
+    return [(p["id"], re.compile(p["regex"]), "<secret>")
+            for p in security_policy.get("secret_patterns", [])] + _SCRUBBERS
+
+
+def scrub(value, patterns: list[tuple[str, re.Pattern[str], str]], counts: dict[str, int] | None = None):
+    """Copy of `value` without the secrets and personal identifiers recognised by `patterns`."""
+    if isinstance(value, str):
+        for name, rx, repl in patterns:
+            value, n = rx.subn(repl, value)
+            if n and counts is not None:
+                counts[name] = counts.get(name, 0) + n
+        return value
+    if isinstance(value, list):
+        return [scrub(v, patterns, counts) for v in value]
+    if isinstance(value, dict):
+        out = {}
+        for k, v in value.items():
+            if isinstance(v, str) and v and _SECRET_KEY.search(str(k)):
+                if counts is not None:
+                    counts["assigned-secret"] = counts.get("assigned-secret", 0) + 1
+                v = "<secret>"
+            out[scrub(k, patterns, counts)] = scrub(v, patterns, counts)
+        return out
+    return value
 
 
 def load_script(name: str):

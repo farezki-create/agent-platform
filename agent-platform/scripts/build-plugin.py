@@ -34,7 +34,7 @@ PLUGIN_NAME = gen.PLUGIN_NAME
 MARKETPLACE_NAME = "agent-platform"
 # Runtime needed inside the plugin (no generators, no installer, no CI runner).
 RUNTIME_SCRIPTS = ["aplib.py", "audit-report.py", "detect-impact.py", "detect-stack.py", "guard-readonly.py",
-                   "live-evidence.py", "map-app.py", "quality-gate.py", "run-project-checks.py",
+                   "live-evidence.py", "map-app.py", "quality-gate.py", "run-deps-audit.py", "run-project-checks.py",
                    "run-static-analysis.py", "save-reports.py"]
 RUNTIME_DATA = ["policies/review-policy.yaml", "policies/security-policy.yaml",
                 "policies/permissions-policy.yaml", "policies/exceptions.yaml", "policies/audit-policy.yaml",

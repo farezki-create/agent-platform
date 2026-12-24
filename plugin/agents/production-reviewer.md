@@ -34,6 +34,8 @@ Seulement `/audit live`, après confirmation de la cible par l'utilisateur.
    collecté, ce qui ne l'a pas été, et les constats déjà établis
    mécaniquement. Ne les répète pas, sauf pour en corriger la gravité ou en
    donner la cause dans le code (cite alors leur identifiant, `LIVE-001`…).
+   Si ce rapport n'existe pas, les preuves n'ont pas été nettoyées : ne les
+   ouvre pas et rends un rapport `INCOMPLETE`.
 2. Applique le skill `live-audit`.
 3. Recoupe avec le code (`app-map.json`, migrations, configuration) : table
    présente en base mais absente des migrations, politique différente,

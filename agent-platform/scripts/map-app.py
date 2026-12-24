@@ -21,6 +21,7 @@ is the file handed to the reviewer of that lot.
 from __future__ import annotations
 
 import argparse
+import datetime as dt
 import json
 import re
 import sys
@@ -43,9 +44,6 @@ CODE_EXT = {".ts", ".tsx", ".js", ".jsx", ".mjs", ".cjs", ".py", ".go", ".rb", "
 DB_EXT = {".sql", ".psql", ".pgsql", ".plpgsql", ".prisma"}
 DOC_EXT = {".md", ".mdx", ".txt", ".rst", ".adoc"}
 CONFIG_EXT = {".json", ".jsonc", ".yaml", ".yml", ".toml", ".ini", ".cfg", ".conf", ".env", ".properties", ".xml"}
-TEST_GLOBS = ["**/*.test.*", "**/*.spec.*", "**/__tests__/**", "tests/**", "**/tests/**", "test/**",
-              "**/test/**", "e2e/**", "**/e2e/**", "**/cypress/**", "**/test_*.py", "**/*_test.py",
-              "**/*_test.go", "**/*.stories.*"]
 INFRA_GLOBS = ["**/Dockerfile", "**/Dockerfile.*", "**/*.dockerfile", "**/docker-compose*.yml",
                "**/docker-compose*.yaml", "**/compose*.yaml", "**/compose*.yml", "**/k8s/**",
                "**/kubernetes/**", "**/helm/**", "**/charts/**", ".github/workflows/**", ".gitlab-ci.yml",
@@ -79,9 +77,9 @@ RX_API = re.compile(r"""\b(?:app|router|server|api|route|fastify)\.(get|post|put
 RX_PY_API = re.compile(r"""@\w+\.(get|post|put|patch|delete|route)\(\s*["']([^"'\s]{1,200})["']""", re.I)
 RX_NEXT_METHOD = re.compile(r"\bexport\s+(?:async\s+)?(?:function|const)\s+(GET|POST|PUT|PATCH|DELETE)\b")
 RX_TABLE = re.compile(r"""(?i)\bcreate\s+table\s+(?:if\s+not\s+exists\s+)?((?:["\w]+\.)?["\w]+)""")
-RX_DROP_TABLE = re.compile(r"""(?i)\bdrop\s+table\s+(?:if\s+exists\s+)?((?:["\w]+\.)?["\w]+)""")
-RX_RLS = re.compile(r"""(?i)\balter\s+table\s+(?:if\s+exists\s+)?(?:only\s+)?((?:["\w]+\.)?["\w]+)\s+enable\s+row\s+level\s+security""")
-RX_POLICY = re.compile(r"""(?i)\bcreate\s+policy\s+(?:"[^"]+"|\w+)\s+on\s+((?:["\w]+\.)?["\w]+)""")
+RX_DROP_TABLE = re.compile(r"""(?i)\bdrop\s+table\s+(?:if\s+exists\s+)?((?:["\w]+\.)?["\w]+(?:\s*,\s*(?:["\w]+\.)?["\w]+)*)""")
+RX_RLS = re.compile(r"""(?i)\balter\s+table\s+(?:if\s+exists\s+)?(?:only\s+)?((?:["\w]+\.)?["\w]+)\s+(enable|disable)\s+row\s+level\s+security""")
+RX_POLICY = re.compile(r"""(?i)\b(create|drop)\s+policy\s+(?:if\s+exists\s+)?("[^"]+"|\w+)\s+on\s+((?:["\w]+\.)?["\w]+)""")
 RX_SECDEF = re.compile(r"(?i)\bsecurity\s+definer\b")
 RX_ENV = [re.compile(r"\bprocess\.env\.([A-Z][A-Z0-9_]{2,})"),
           re.compile(r"\bimport\.meta\.env\.([A-Z][A-Z0-9_]{2,})"),
@@ -121,22 +119,24 @@ def classify(path: str) -> str:
     name = p.name.lower()
     if ext in ASSET_EXT:
         return "asset"
-    if aplib.match_any(path, TEST_GLOBS):
+    if aplib.match_any(path, aplib.TEST_GLOBS + ["**/*.stories.*"]):
         return "test"
     if ext in DB_EXT or aplib.match_any(path, DB_GLOBS):
         return "database"
     if aplib.match_any(path, INFRA_GLOBS):
         return "infra"
-    if ext in DOC_EXT or aplib.match_any(path, DOC_GLOBS):
+    if name.startswith("requirements") and ext == ".txt":
+        return "config"
+    if ext in DOC_EXT:
         return "docs"
-    if ext in CODE_EXT:
+    if ext in CODE_EXT:  # before the documentation folders: code stays code wherever it is
         if re.search(r"\.config\.(m|c)?(j|t)s$", name) or name.startswith((".eslintrc", ".prettierrc")):
             return "config"
         return "code"
     if ext in CONFIG_EXT or name.startswith((".env", ".eslintrc", ".prettierrc", ".babelrc", ".npmrc", ".nvmrc")) \
             or name in ("makefile", ".gitignore", ".dockerignore", ".editorconfig"):
         return "config"
-    return "other"
+    return "docs" if aplib.match_any(path, DOC_GLOBS) else "other"
 
 
 def read_text(path: Path) -> str | None:
@@ -158,36 +158,56 @@ def list_files(root: Path) -> list[str]:
     return sorted(p for p in out.split("\0") if p)
 
 
+_COMMENT = re.compile(r"^\s*(//|#|/\*|\*|<!--|--|;|\"\"\"|''\'|\{/\*)")
+_SOURCE_KINDS = ("code", "test", "config", "database", "infra")
+
+
+def is_generated(text: str, markers: list[str]) -> bool:
+    """A generator marker in a comment among the first lines (a string or a condition does not count)."""
+    head = [ln for ln in text[:4000].splitlines() if ln.strip()][:5]
+    return any(_COMMENT.match(ln) and any(m in ln for m in markers) for ln in head)
+
+
 def scan(root: Path, policy: dict) -> tuple[list[dict], list[dict]]:
-    """(auditable files with their text, excluded files with the reason)."""
+    """(auditable files with their text, excluded files with the reason).
+
+    An excluded file that is source code, configuration, SQL or
+    infrastructure carries `unread_source`: nobody reads it, so the audit
+    says so and is PARTIAL (a folder named build/ or a marker must not be a
+    way to hide code).
+    """
     exc = policy["exclude"]
     max_bytes = int(exc.get("max_file_bytes", 400_000))
     markers = exc.get("generated_markers", [])
     files, excluded = [], []
+
+    def exclude(rel: str, reason: str, source: bool = False) -> None:
+        excluded.append({"path": rel, "reason": reason, **({"unread_source": True} if source else {})})
+
     for rel in list_files(root):
         path = root / rel
         if path.is_symlink() or not path.is_file():
             excluded.append({"path": rel, "reason": "not a regular file (symlink, submodule or deleted)"})
             continue
         pat = aplib.match_any(rel, exc.get("paths", []))
-        if pat:
-            excluded.append({"path": rel, "reason": f"generated or vendored ({pat})"})
-            continue
         kind = classify(rel)
+        source = kind in _SOURCE_KINDS and not aplib.match_any(rel, exc.get("derived_paths", []))
+        if pat:
+            exclude(rel, f"generated or vendored ({pat})", source)
+            continue
         if kind == "asset":
             excluded.append({"path": rel, "reason": "asset (image, font, media or binary)"})
             continue
         size = path.stat().st_size
         if size > max_bytes:
-            excluded.append({"path": rel, "reason": f"too large to be read in full ({size} bytes > {max_bytes})"})
+            exclude(rel, f"too large to be read in full ({size} bytes > {max_bytes})", source)
             continue
         text = read_text(path)
         if text is None:
-            excluded.append({"path": rel, "reason": "binary content"})
+            exclude(rel, "binary content", source)
             continue
-        head = text[:600]
-        if any(m in head for m in markers):
-            excluded.append({"path": rel, "reason": "generated file (marker in its first lines)"})
+        if is_generated(text, markers):
+            exclude(rel, "generated file (marker in its first lines)", source)
             continue
         if kind == "docs":
             excluded.append({"path": rel, "reason": "documentation (inventoried, not reviewed as code)"})
@@ -372,14 +392,23 @@ def _file_api(path: str) -> str | None:
     return None
 
 
+def sql_events(text: str) -> list[tuple[int, str, str, str]]:
+    """(position, event, table, policy name) of a SQL file, in the order of the statements."""
+    text = re.sub(r"--[^\n]*|/\*.*?\*/", lambda m: " " * len(m.group(0)), text, flags=re.S)
+    ev = [(m.start(), "create", _ident(m.group(1)), "") for m in RX_TABLE.finditer(text)]
+    ev += [(m.start(), "drop", _ident(t.strip()), "") for m in RX_DROP_TABLE.finditer(text) for t in m.group(1).split(",")]
+    ev += [(m.start(), f"rls-{m.group(2).lower()}", _ident(m.group(1)), "") for m in RX_RLS.finditer(text)]
+    ev += [(m.start(), f"policy-{m.group(1).lower()}", _ident(m.group(3)), m.group(2).strip('"')) for m in RX_POLICY.finditer(text)]
+    return sorted(ev)
+
+
 def inventory(files: list[dict], excluded: list[dict], deps: set[str]) -> dict:
     pages_router = bool(PAGES_ROUTERS & deps)
     routes: dict[str, str] = {}
     endpoints: set[tuple[str, str, str]] = set()
     created: dict[str, str] = {}
-    dropped: set[str] = set()
     rls: set[str] = set()
-    policies: dict[str, int] = {}
+    policies: dict[str, set[str]] = {}
     secdef = 0
     env: dict[str, list[str]] = {}
     services: set[str] = {SERVICES[d] for d in deps if d in SERVICES}
@@ -417,13 +446,22 @@ def inventory(files: list[dict], excluded: list[dict], deps: set[str]) -> dict:
         if kind == "database" or path.endswith(".sql"):
             if "/migrations/" in path or "/migration/" in path:
                 migrations += 1
-            for m in RX_TABLE.finditer(text):
-                created.setdefault(_ident(m.group(1)), path)
-            dropped |= {_ident(m.group(1)) for m in RX_DROP_TABLE.finditer(text)}
-            rls |= {_ident(m.group(1)) for m in RX_RLS.finditer(text)}
-            for m in RX_POLICY.finditer(text):
-                t = _ident(m.group(1))
-                policies[t] = policies.get(t, 0) + 1
+            # files are sorted by path (the order of migrations): the last event wins
+            for _, event, table, policy in sql_events(text):
+                if event == "create":
+                    created.setdefault(table, path)
+                elif event == "drop":
+                    created.pop(table, None)
+                    policies.pop(table, None)
+                    rls.discard(table)
+                elif event == "rls-enable":
+                    rls.add(table)
+                elif event == "rls-disable":
+                    rls.discard(table)
+                elif event == "policy-create":
+                    policies.setdefault(table, set()).add(policy)
+                else:
+                    policies.get(table, set()).discard(policy)
             secdef += len(RX_SECDEF.findall(text))
         if kind != "test":
             for rx in RX_ENV:
@@ -432,7 +470,7 @@ def inventory(files: list[dict], excluded: list[dict], deps: set[str]) -> dict:
                     if path not in env[m.group(1)] and len(env[m.group(1)]) < 3:
                         env[m.group(1)].append(path)
 
-    tables = sorted(t for t in created if t not in dropped)
+    tables = sorted(created)
     code_files = [f for f in files if f["kind"] == "code"]
     test_files = [f for f in files if f["kind"] == "test"]
     all_paths = [f["path"] for f in files] + [e["path"] for e in excluded]
@@ -443,7 +481,7 @@ def inventory(files: list[dict], excluded: list[dict], deps: set[str]) -> dict:
         "edge_functions": sorted(edge),
         "database": {
             "migrations": migrations,
-            "tables": [{"name": t, "file": created[t], "rls_enabled": t in rls, "policies": policies.get(t, 0)}
+            "tables": [{"name": t, "file": created[t], "rls_enabled": t in rls, "policies": len(policies.get(t, ()))}
                        for t in tables],
             "tables_without_rls": [t for t in tables if t not in rls],
             "tables_with_rls_without_policy": [t for t in tables if t in rls and not policies.get(t)],
@@ -524,7 +562,8 @@ def to_markdown(m: dict) -> str:
     out = ["# Cartographie de l'application", "",
            f"- Commit : `{m['commit_sha']}`",
            f"- Fichiers suivis : {s['files_tracked']} ; à lire : {s['files_to_read']} "
-           f"({s['lines_to_read']} lignes) ; exclus : {s['files_excluded']}",
+           f"({s['lines_to_read']} lignes) ; exclus : {s['files_excluded']}, dont "
+           f"{sum(1 for e in m['excluded'] if e.get('unread_source'))} de code ou de configuration que personne ne lira",
            f"- Pages : {len(inv['pages'])} ; points d'API : {len(inv['api_endpoints'])} ; "
            f"Edge Functions : {len(inv['edge_functions'])}",
            f"- Tables : {len(inv['database']['tables'])} (sans RLS : {len(inv['database']['tables_without_rls'])}) ; "
@@ -554,6 +593,7 @@ def main(argv=None) -> int:
         print("map-app: not a git repository (the audit reads the files tracked by git)", file=sys.stderr)
         return 3
     result = build(root, live=args.live, commit=args.commit)
+    result["started_at"] = dt.datetime.now(dt.timezone.utc).strftime("%Y-%m-%dT%H%M%SZ")  # identifies this audit
     if not result["commit_sha"]:
         print("map-app: the repository has no commit yet", file=sys.stderr)
         return 3

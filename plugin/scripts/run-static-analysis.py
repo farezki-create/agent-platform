@@ -10,10 +10,9 @@ Writes a review report (agent `static-analysis`, tier 0).
   run-static-analysis.py --base origin/main --head HEAD --out .agent-reports/static-analysis.json
 
 Audit mode (`--all`): every file tracked by git is scanned, not only a diff.
-`--deps-audit` adds `npm audit` (asks the npm registry about the versions of
-the lock file; nothing else is sent).
+Known vulnerabilities of the dependencies: see run-deps-audit.py.
 
-  run-static-analysis.py --all --deps-audit --out .agent-reports/audit/reports/static-analysis.json
+  run-static-analysis.py --all --out .agent-reports/audit/reports/static-analysis.json
 """
 from __future__ import annotations
 
@@ -89,59 +88,15 @@ def collect_repo_content(root: Path, max_bytes: int = 1_000_000) -> tuple[list[d
     return changes, notes
 
 
-NPM_SEVERITY = {"critical": "CRITICAL", "high": "HIGH", "moderate": "MEDIUM", "low": "LOW", "info": "INFO"}
-
-
-def deps_audit(root: Path) -> tuple[list[dict], list[dict], list[str]]:
-    """Known vulnerabilities of the locked dependencies (npm audit)."""
-    findings, checks, limits = [], [], []
-    name = "deps-npm-audit"
-    if not (root / "package.json").exists():
-        return findings, checks, limits
-    if not (root / "package-lock.json").exists():
-        checks.append({"name": name, "tool": "npm", "status": "SKIPPED", "mandatory": False,
-                       "details": "no package-lock.json (pnpm, yarn or bun lock files are not audited here)"})
-        limits.append("Dependency vulnerabilities not checked: no package-lock.json (Trivy covers other lock files when installed).")
-        return findings, checks, limits
-    if not shutil.which("npm"):
-        checks.append({"name": name, "tool": "npm", "status": "SKIPPED", "mandatory": False, "details": "npm not installed"})
-        return findings, checks, limits
-    try:
-        p = _run(["npm", "audit", "--json", "--package-lock-only"], root)
-        res = json.loads(p.stdout or "{}")
-    except (subprocess.TimeoutExpired, json.JSONDecodeError, OSError) as exc:
-        checks.append({"name": name, "tool": "npm", "status": "ERROR", "mandatory": False, "details": str(exc)[:300]})
-        return findings, checks, limits
-    if "error" in res or "vulnerabilities" not in res:
-        detail = json.dumps(res.get("error") or res)[:300]
-        checks.append({"name": name, "tool": "npm", "status": "ERROR", "mandatory": False, "details": detail})
-        limits.append("Dependency vulnerabilities not checked: npm audit failed (registry unreachable?).")
-        return findings, checks, limits
-    vulns = res["vulnerabilities"]
-    for pkg in sorted(vulns, key=lambda k: (aplib.SEVERITY_RANK[NPM_SEVERITY.get(vulns[k].get("severity"), "INFO")], k)):
-        v = vulns[pkg]
-        sev = NPM_SEVERITY.get(v.get("severity"), "INFO")
-        if sev in ("LOW", "INFO") or len(findings) >= 50:
-            continue
-        titles = [x.get("title") for x in v.get("via", []) if isinstance(x, dict) and x.get("title")]
-        fix = v.get("fixAvailable")
-        fix_txt = (f"Upgrade {fix.get('name')} to {fix.get('version')}." if isinstance(fix, dict)
-                   else "Run `npm audit fix`." if fix else "No fixed version yet: replace the package or mitigate.")
-        findings.append({"id": "SAST-000", "severity": sev, "category": "supply-chain",
-                         "title": f"Vulnerable dependency {pkg} ({v.get('range', '')})"[:300],
-                         "file": "package-lock.json", "line": None,
-                         "evidence": ("npm audit: " + ("; ".join(titles) or "transitive vulnerability"))[:1000],
-                         "impact": "Known vulnerability in a " + ("direct" if v.get("isDirect") else "transitive") + " dependency.",
-                         "recommendation": fix_txt, "confidence": "HIGH", "finding_type": "CONFIRMED",
-                         "blocking": sev in ("CRITICAL", "HIGH"), "tool": "npm-audit"})
-    total = res.get("metadata", {}).get("vulnerabilities", {})
-    checks.append({"name": name, "tool": "npm", "status": "FAILED" if findings else "PASSED", "mandatory": False,
-                   "details": ", ".join(f"{k} {v}" for k, v in total.items() if k != "total") or f"{len(vulns)} package(s)"})
-    return findings, checks, limits
+TIMED_OUT = 124
 
 
 def _run(cmd: list[str], cwd: Path) -> subprocess.CompletedProcess:
-    return subprocess.run(cmd, cwd=cwd, capture_output=True, text=True, timeout=TIMEOUT, check=False)
+    try:
+        return subprocess.run(cmd, cwd=cwd, capture_output=True, text=True, errors="replace",
+                              timeout=TIMEOUT, check=False)
+    except subprocess.TimeoutExpired:
+        return subprocess.CompletedProcess(cmd, TIMED_OUT, "", f"no answer after {TIMEOUT} s")
 
 
 def run_external(root: Path, changed: list[str], tmp: Path,
@@ -182,7 +137,7 @@ def run_external(root: Path, changed: list[str], tmp: Path,
 
     # Semgrep on changed code files
     if shutil.which("semgrep") and code:
-        p = _run(["semgrep", "scan", "--config", "auto", "--json", "--quiet", "--metrics", "off",
+        p = _run(["semgrep", "scan", "--config", "p/default", "--json", "--quiet", "--metrics", "off",
                   *(["."] if whole_repo else code)], root)
         try:
             res = json.loads(p.stdout or "{}")
@@ -196,8 +151,13 @@ def run_external(root: Path, changed: list[str], tmp: Path,
                                  "impact": (r.get("extra", {}).get("message") or "")[:500] or "See rule.",
                                  "recommendation": "Apply the fix suggested by the rule or justify a false positive.",
                                  "confidence": "MEDIUM", "finding_type": "POTENTIAL", "blocking": False, "tool": "semgrep"})
-            checks.append({"name": "sast-semgrep", "tool": "semgrep", "status": "PASSED" if not res.get("results") else "FAILED",
-                           "mandatory": False, "details": f"{len(res.get('results', []))} result(s)"})
+            n, errs = len(res.get("results", [])), res.get("errors", [])
+            broken = p.returncode not in (0, 1) or "results" not in res  # did not run: never PASSED
+            checks.append({"name": "sast-semgrep", "tool": "semgrep",
+                           "status": "ERROR" if broken else ("FAILED" if n else "PASSED"), "mandatory": False,
+                           "details": f"exit {p.returncode}, {n} result(s), {len(errs)} error(s) {p.stderr[-200:]}".strip()})
+            if broken or errs:
+                limits.append(f"Semgrep did not analyse everything (exit {p.returncode}, {len(errs)} error(s)).")
         except json.JSONDecodeError:
             checks.append({"name": "sast-semgrep", "tool": "semgrep", "status": "ERROR", "mandatory": False,
                            "details": p.stderr[-300:]})
@@ -223,7 +183,7 @@ def run_external(root: Path, changed: list[str], tmp: Path,
                                      "impact": "Known vulnerability in a dependency.",
                                      "recommendation": f"Upgrade to {v.get('FixedVersion') or 'a fixed version'}.",
                                      "confidence": "HIGH", "finding_type": "CONFIRMED", "blocking": True, "tool": "trivy"})
-            checks.append({"name": "deps-trivy", "tool": "trivy", "status": "FAILED" if n else "PASSED",
+            checks.append({"name": "deps-trivy", "tool": "trivy", "status": "FAILED" if n else ("PASSED" if p.returncode == 0 else "ERROR"),
                            "mandatory": False, "details": f"{n} HIGH/CRITICAL vulnerabilities"})
         except json.JSONDecodeError:
             checks.append({"name": "deps-trivy", "tool": "trivy", "status": "ERROR", "mandatory": False,
@@ -240,7 +200,7 @@ def run_external(root: Path, changed: list[str], tmp: Path,
             continue
         if shutil.which(tool):
             p = _run(cmd + files, root)
-            checks.append({"name": name, "tool": tool, "status": "PASSED" if p.returncode == 0 else "FAILED",
+            checks.append({"name": name, "tool": tool, "status": "ERROR" if p.returncode == TIMED_OUT else "PASSED" if p.returncode == 0 else "FAILED",
                            "mandatory": False, "details": (p.stdout or p.stderr)[-1500:]})
         else:
             skipped(name, tool, f"{tool} not installed")
@@ -271,7 +231,6 @@ def main(argv=None) -> int:
     ap.add_argument("--changes-json", type=Path)
     ap.add_argument("--commit")
     ap.add_argument("--all", action="store_true", help="audit: scan every tracked file instead of a diff")
-    ap.add_argument("--deps-audit", action="store_true", help="also run `npm audit` (queries the npm registry)")
     ap.add_argument("--no-external", action="store_true", help="built-in checks only")
     ap.add_argument("--out", type=Path)
     args = ap.parse_args(argv)
@@ -312,11 +271,6 @@ def main(argv=None) -> int:
         findings += ext_f
         checks += ext_c
         limitations += ext_l
-    if args.deps_audit:
-        dep_f, dep_c, dep_l = deps_audit(root)
-        findings += dep_f
-        checks += dep_c
-        limitations += dep_l
     for i, f in enumerate(findings, start=1):
         f["id"] = f"SAST-{i:03d}"
     blocking = any(f["blocking"] or f["severity"] in ("CRITICAL", "HIGH") for f in findings)

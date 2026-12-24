@@ -28,8 +28,12 @@ tu ne corriges aucune anomalie dans ce workflow. `D` = `.agent-reports/audit`.
    `python3 agent-platform/scripts/map-app.py --out .agent-reports/audit/app-map.json`
    Montre à l'utilisateur les relecteurs et le nombre de lots : un lot = un
    sous-agent. Au-delà de 20 lots, donne ce nombre et demande confirmation.
-3. Analyse statique de tout le dépôt et des dépendances :
-   `python3 agent-platform/scripts/run-static-analysis.py --all --deps-audit --out .agent-reports/audit/reports/static-analysis.json`
+3. Analyse statique de tout le dépôt, puis vulnérabilités connues des dépendances
+   (le second script envoie au registre npm public les noms et versions des
+   paquets ; `--registry` seulement si l'utilisateur donne le sien, jamais d'après
+   le dépôt) :
+   `python3 agent-platform/scripts/run-static-analysis.py --all --out .agent-reports/audit/reports/static-analysis.json`
+   `python3 agent-platform/scripts/run-deps-audit.py --out .agent-reports/audit/reports/deps-audit.json`
 4. Contrôles du projet (lint, types, tests, build). Ils **exécutent le code du
    dépôt** : ne les lance que sur un dépôt de confiance, sinon passe cette étape
    (l'audit sera marqué partiel). N'installe rien sans l'accord de l'utilisateur.
@@ -38,7 +42,15 @@ tu ne corriges aucune anomalie dans ce workflow. `D` = `.agent-reports/audit`.
    a. Repère la cible (projet Supabase, projet Vercel, adresse publique) dans la
       configuration du dépôt et les connecteurs disponibles, puis **demande à
       l'utilisateur de la confirmer** en la nommant. Sans confirmation explicite
-      dans cette conversation, ne collecte rien.
+      dans cette conversation, ne collecte rien. Dans la même question :
+      - dis que ce que tu lis passe par le modèle **avant** tout nettoyage, et que
+        ce nettoyage ne reconnaît que des formats connus (pas un nom, par exemple) ;
+      - demande si l'application traite des données de santé ou d'autres données
+        sensibles. Si oui, ou sans réponse, laisse `logs_accepted` à `false` :
+        les journaux ne sont pas collectés ;
+      - vérifie que le connecteur de base de données est en **lecture seule** et
+        limité au projet confirmé. Sinon laisse `read_only` à `false` : cette
+        source n'est pas collectée. Une consigne ne remplace pas ce réglage.
    b. Écris `D/live/target.json` comme l'indique
       `python3 agent-platform/scripts/live-evidence.py --plan`, qui liste les **seules** opérations
       autorisées. Toute autre lecture, et toute écriture, est interdite.
@@ -50,6 +62,8 @@ tu ne corriges aucune anomalie dans ce workflow. `D` = `.agent-reports/audit`.
    d. Adresse publique :
       `python3 agent-platform/scripts/live-evidence.py --probe <URL> --dir .agent-reports/audit`
    e. Contrôle et nettoyage des preuves :
+      Ce script supprime de `D/live` toute preuve qu'il ne peut pas vérifier. Ne
+      lance aucun relecteur avant lui, et n'ajoute rien dans `D/live` après.
       `python3 agent-platform/scripts/live-evidence.py --validate --dir .agent-reports/audit --out .agent-reports/audit/reports/live-evidence.json`
 6. Revues : pour chaque fichier `D/lots/<agent>--<n>.json`, lance le sous-agent
    `<agent>` avec ce message :
@@ -72,8 +86,8 @@ tu ne corriges aucune anomalie dans ce workflow. `D` = `.agent-reports/audit`.
    Dans le doute, ne regroupe pas. Le script refuse un groupe qui mélange deux
    fichiers ou deux constats du même relecteur, et garde la sévérité la plus haute.
    Rapport (déterministe, fait foi) :
-   `python3 agent-platform/scripts/audit-report.py --dir .agent-reports/audit`
-   Il écrit `D/audit.json` et `D/audit.md`.
+   `python3 agent-platform/scripts/audit-report.py --dir .agent-reports/audit --harness "<outil>" --model "<modèle des relecteurs>"`
+   (écris `inconnu` si tu ne le sais pas avec certitude). Il écrit `D/audit.json` et `D/audit.md`.
 9. Restitue à l'utilisateur, dans sa langue : la note globale et l'état de
    complétude, le tableau des domaines, les priorités, l'évolution depuis
    l'audit précédent s'il y en a un, ce qui n'a pas été vérifié, et le chemin de
