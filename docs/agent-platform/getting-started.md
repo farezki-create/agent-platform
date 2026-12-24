@@ -174,6 +174,10 @@ Comment lire le rapport :
   est déclarée par le relecteur, elle n'est pas prouvée.
 - « confirmé » : démontré dans le code ou en service. « à vérifier » : plausible,
   à contrôler avant de corriger.
+- Un domaine dont le relecteur principal a lu moins de la moitié des fichiers n'a
+  pas de note ; sans assez de domaines évalués, il n'y a pas de note globale.
+- Lint, types, tests et build ne sont lancés qu'après votre accord : ils exécutent
+  le code du dépôt audité.
 - La note sert à suivre l'évolution d'une même application, pas à comparer deux
   applications.
 
@@ -186,14 +190,16 @@ Sentry, URL publique), puis n'utilise que les opérations listées dans
 `audit-policy.yaml` : requêtes sur le catalogue PostgreSQL (jamais le contenu de
 vos tables), journaux, déploiements, erreurs, en-têtes HTTP. Les connecteurs
 correspondants doivent être branchés ; une source absente est « SKIPPED ». La
-base n'est lue que si son connecteur est en lecture seule et limité au projet
-confirmé.
+base, Vercel et Sentry ne sont lus que si vous confirmez que leur connecteur est en
+lecture seule (ou ses outils d'écriture désactivés) et limité au projet confirmé.
+Gardez les demandes d'autorisation de votre outil actives pendant la collecte.
 
-Les journaux ne sont collectés que si vous l'acceptez. Ils sont nettoyés (e-mails,
+Les journaux et les textes des requêtes lentes ne sont collectés que si vous l'acceptez. Ils sont nettoyés (e-mails,
 téléphones, adresses IP, jetons) au moment du contrôle : ils passent donc avant
 cela par le modèle, et un nom ou un texte libre n'est pas reconnu. **N'utilisez pas `live` sur une
 application contenant des données de santé ou autres données sensibles sans avoir
-vérifié que vous y êtes autorisé.**
+vérifié que vous y êtes autorisé**, et sans l'avis de la personne chargée de la
+protection des données.
 
 ## 6. Intégration CI/CD
 

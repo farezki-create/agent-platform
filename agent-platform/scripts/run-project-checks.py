@@ -9,20 +9,21 @@ Nothing is installed: when the dependencies are missing the checks are
 SKIPPED, never PASSED, and the report is INCOMPLETE. The commands receive a
 reduced environment (no key or token of the session; add a variable with
 --pass-env), and secrets and personal identifiers of known formats are
-removed from their output. They still run with the rights of the user: only
-use this on a repository you trust. Writes a review report (agent
+removed from their output. They still run with the rights of the user: nothing
+is run without --trusted-by-user, given only after the user accepted, in the
+conversation, the commands printed by --plan. Writes a review report (agent
 `project-checks`, tier 0) whose findings are facts: a command that fails, an
 application without tests.
 
-  run-project-checks.py --out .agent-reports/audit/reports/project-checks.json
-  run-project-checks.py --only lint,typecheck        # subset
+  run-project-checks.py --plan                       # the commands, without running them
+  run-project-checks.py --trusted-by-user --out .agent-reports/audit/reports/project-checks.json
+  run-project-checks.py --trusted-by-user --only lint,typecheck        # subset
 """
 from __future__ import annotations
 
 import argparse
 import json
 import os
-import re
 import shlex
 import shutil
 import signal
@@ -44,22 +45,13 @@ FAILURE = {
     "test": ("HIGH", "testing", "La suite de tests échoue",
              "Les tests ne protègent plus contre les régressions : un échec est devenu l'état normal.",
              "Réparer ou supprimer les tests en échec, puis rendre la suite bloquante en CI.", "M"),
+    "coverage": ("LOW", "testing", "La commande de couverture échoue",
+                 "La couverture n'est pas mesurée, ou le seuil que le projet s'est donné n'est pas atteint.",
+                 "Corriger la commande ou compléter les tests jusqu'au seuil voulu.", "S"),
     "build": ("HIGH", "quality", "Le build de production échoue",
               "L'application ne peut pas être construite depuis ce commit.",
               "Corriger les erreurs de build avant toute autre évolution.", "M"),
 }
-
-
-ENV_KEPT = re.compile(
-    r"^(PATH|HOME|USER|LOGNAME|SHELL|TERM|TZ|TMPDIR|TEMP|TMP|LANG|LC_\w+|SYSTEMROOT|PATHEXT|VIRTUAL_ENV|JAVA_HOME"
-    r"|GOPATH|GOROOT|GOCACHE|CARGO_HOME|RUSTUP_HOME|DENO_DIR|BUN_INSTALL|PNPM_HOME|COREPACK_HOME|NVM_\w+|NODE_\w+"
-    r"|PLAYWRIGHT_\w+|(?:https?|no|all)_proxy|SSL_CERT_\w+|REQUESTS_CA_BUNDLE)$", re.I)
-ENV_SECRET = re.compile(r"(TOKEN|SECRET|PASSW|API_?KEY|CREDENTIAL|_AUTH)", re.I)
-
-
-def reduced_env(extra: list[str]) -> dict[str, str]:
-    env = {k: v for k, v in os.environ.items() if k in extra or (ENV_KEPT.match(k) and not ENV_SECRET.search(k))}
-    return {**env, "CI": "1", "FORCE_COLOR": "0", "NO_COLOR": "1"}
 
 
 def tail(text: str, limit: int = 1500) -> str:
@@ -86,8 +78,9 @@ def run_command(cmd: list[str], root: Path, env: dict, timeout: int) -> tuple[in
 def plan(root: Path, stack: dict) -> tuple[dict[str, list[str]], str | None]:
     """role -> command, and the reason why nothing can be run (if any)."""
     commands = {role: shlex.split(cmd) for role, cmd in stack.get("commands", {}).items() if role in ROLES}
-    if "coverage" in stack.get("commands", {}):  # runs the tests too, and measures coverage
-        commands["test"] = shlex.split(stack["commands"]["coverage"])
+    if "coverage" in stack.get("commands", {}):
+        # a check of its own when the tests have their command: its failure may only be a threshold
+        commands["coverage" if "test" in commands else "test"] = shlex.split(stack["commands"]["coverage"])
     blocker = None
     if (root / "package.json").exists():
         pm = stack.get("package_manager") or "npm"
@@ -100,6 +93,15 @@ def plan(root: Path, stack: dict) -> tuple[dict[str, list[str]], str | None]:
         if not shutil.which("pytest"):
             blocker = "pytest is not installed"
     return commands, blocker
+
+
+def coverage_stamp(root: Path) -> tuple | None:
+    """Identity of the coverage file: unchanged by a run, it says nothing about that run."""
+    try:
+        st = (root / "coverage" / "coverage-summary.json").stat()
+    except OSError:
+        return None
+    return st.st_mtime_ns, st.st_size, st.st_ino
 
 
 def coverage_pct(root: Path) -> float | None:
@@ -116,6 +118,9 @@ def main(argv=None) -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--root", type=Path, default=None)
     ap.add_argument("--only", help="comma-separated subset of: " + ", ".join(ROLES))
+    ap.add_argument("--plan", action="store_true", help="print the commands that would run, and stop")
+    ap.add_argument("--trusted-by-user", action="store_true",
+                    help="the USER accepted, in the conversation, that these commands of the repository run")
     ap.add_argument("--timeout", type=int, default=900, help="seconds per command")
     ap.add_argument("--pass-env", action="append", default=[], metavar="NAME",
                     help="environment variable the project needs (repeatable; never a production secret)")
@@ -134,6 +139,16 @@ def main(argv=None) -> int:
         return 3
     stack = aplib.load_script("detect-stack").detect(root)
     commands, blocker = plan(root, stack)
+    if "test" in wanted and "coverage" in commands:
+        wanted = [*wanted, "coverage"]
+    if args.plan:
+        for role in wanted:
+            if role in commands:
+                print(f"{role}: {' '.join(commands[role])}")
+        print(f"blocked: {blocker}" if blocker else "ready: ask the user, then add --trusted-by-user")
+        return 0
+    if not args.trusted_by_user:
+        blocker = "the user did not accept that the commands of the repository run (--trusted-by-user)"
     try:
         tracked = [f for f in aplib.git(root, "ls-files", "-z").split("\0") if f]
     except RuntimeError:
@@ -152,13 +167,14 @@ def main(argv=None) -> int:
                          "finding_type": ftype, "blocking": severity in ("CRITICAL", "HIGH"),
                          "effort": effort, "tool": "project-checks"})
 
-    patterns = aplib.scrub_patterns(aplib.load_security_policy(aplib.platform_paths(root)))
-    env = reduced_env(args.pass_env)
+    patterns = aplib.scrub_patterns(aplib.load_security_policy(aplib.audit_paths(root)))
+    env = {**aplib.reduced_env(args.pass_env), "CI": "1", "FORCE_COLOR": "0", "NO_COLOR": "1"}
     if not test_files and not (root / "package.json").exists():
         commands.pop("test", None)  # nothing to run: the missing tests are reported below
     for role in wanted:
         name = f"project-{role}"
         cmd = commands.get(role)
+        before = coverage_stamp(root)
         if cmd is None:
             checks.append({"name": name, "status": "SKIPPED", "mandatory": False,
                            "details": f"the project defines no {role} command"})
@@ -176,15 +192,18 @@ def main(argv=None) -> int:
                            "details": f"`{' '.join(cmd)}` did not finish in {args.timeout} s"})
             limitations.append(f"{role}: command timed out, result unknown.")
             continue
-        output = tail(aplib.scrub(raw, patterns))  # cleaned before it is cut: a cut secret is not recognised
+        output = tail(aplib.scrub(raw[-200_000:], patterns))  # cleaned before it is cut: a cut secret is not recognised
         details = f"`{' '.join(cmd)}` exit {code}"
-        if role == "test" and (pct := coverage_pct(root)) is not None:
+        if role in ("test", "coverage") and coverage_stamp(root) not in (None, before) and (pct := coverage_pct(root)) is not None:
             details += f"; line coverage {pct:.1f} %"
         checks.append({"name": name, "tool": cmd[0], "status": "PASSED" if code == 0 else "FAILED",
                        "mandatory": False, "details": (details + "\n" + output)[:2000]})
         if code != 0:
             sev, cat, title, impact, reco, effort = FAILURE[role]
-            finding(sev, cat, title, f"`{' '.join(cmd)}` exit {code}\n{output}", impact, reco, effort)
+            # the only test command measures coverage: its threshold may have failed, not the tests
+            only_coverage = role == "test" and " ".join(cmd) == stack["commands"].get("coverage")
+            finding(sev, cat, title, f"`{' '.join(cmd)}` exit {code}\n{output}", impact, reco, effort,
+                    ftype="POTENTIAL" if only_coverage else "CONFIRMED")
     if blocker:
         limitations.append(f"Project checks not run: {blocker}.")
 
@@ -220,8 +239,7 @@ def main(argv=None) -> int:
     }
     text = aplib.dump_json(report)
     if args.out:
-        args.out.parent.mkdir(parents=True, exist_ok=True)
-        args.out.write_text(text, encoding="utf-8")
+        aplib.write_output(args.out, text, root)
         print(f"project checks: {report['summary']}", file=sys.stderr)
     else:
         sys.stdout.write(text)

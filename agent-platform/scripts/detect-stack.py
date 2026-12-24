@@ -54,10 +54,14 @@ def detect(root: Path) -> dict:
     if has("package.json"):
         try:
             pkg = json.loads((root / "package.json").read_text(encoding="utf-8"))
-        except json.JSONDecodeError:
+        except ValueError:
             pkg = {}
-    deps = {**pkg.get("dependencies", {}), **pkg.get("devDependencies", {})}
-    scripts = pkg.get("scripts", {})
+
+    def section(name: str) -> dict:  # a malformed manifest must not stop the script
+        value = pkg.get(name) if isinstance(pkg, dict) else None
+        return value if isinstance(value, dict) else {}
+    deps = {**section("dependencies"), **section("devDependencies")}
+    scripts = section("scripts")
     commands = {}
     for role, names in SCRIPT_ROLES.items():
         name = next((n for n in names if n in scripts), None)

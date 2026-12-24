@@ -45,6 +45,8 @@ import aplib  # noqa: E402
 UNKNOWN = "inconnu"
 CONTEXT = {"platform_version": "version de la plateforme", "policy_version": "politique d'audit",
            "harness": "outil", "model": "modèle"}
+# Mandatory check -> deterministic report that runs it. A reviewer cannot declare it done.
+CHECK_OWNER = {"secret-scan": "static-analysis"}
 TIER0 = ["static-analysis", "deps-audit", "project-checks", "live-evidence"]
 EFFORT_RANK = {"S": 0, "M": 1, "L": 2, None: 3}
 CONFIDENCE_RANK = {"HIGH": 0, "MEDIUM": 1, "LOW": 2}
@@ -93,6 +95,8 @@ def merge_into(cur: dict, other: dict) -> None:
     and CONFIRMED / POTENTIAL stay together, so that a confirmed minor
     finding never makes a critical hypothesis look confirmed.
     """
+    weaker = cur if strength(other) < strength(cur) else other
+    detail_other = {k: weaker[k] for k in ("title", "severity", "category", "evidence", "impact", "recommendation")}
     titles = set(cur["also"]) | set(other["also"]) | {cur["title"], other["title"]}
     place = (cur["file"], cur["line"]) if cur["file"] else (other["file"], other["line"])
     if strength(other) < strength(cur):
@@ -103,6 +107,7 @@ def merge_into(cur: dict, other: dict) -> None:
     cur["also"] = sorted(titles - {cur["title"]})
     if other["effort"] and (not cur["effort"] or EFFORT_RANK[other["effort"]] > EFFORT_RANK[cur["effort"]]):
         cur["effort"] = other["effort"]
+    cur["merged"] = cur["merged"] + [detail_other] + other["merged"]
     # an exception covers one exact finding: never extend it to a duplicate
     cur["excepted"] = cur["excepted"] and other["excepted"]
 
@@ -146,7 +151,7 @@ def apply_groups(findings: list[dict], groups, notes: list[dict]) -> list[dict]:
     return findings
 
 
-def load_report(path: Path, schema: dict, agent: str, commit: str) -> tuple[dict | None, str, list[str]]:
+def load_report(path: Path, schema: dict, agent: str, commit: str, lot: str | None = None) -> tuple[dict | None, str, list[str]]:
     """(report or None, state, errors). state: OK | INVALID | STALE."""
     try:
         data = json.loads(path.read_text(encoding="utf-8"))
@@ -155,6 +160,9 @@ def load_report(path: Path, schema: dict, agent: str, commit: str) -> tuple[dict
     errors = aplib.validate(data, schema)
     if isinstance(data, dict) and data.get("agent") != agent:
         errors.append(f"agent field {data.get('agent')!r} does not match file name {path.name}")
+    said = (data.get("scope") or {}).get("lot") if lot and not errors else None
+    if said and said != lot:
+        errors.append(f"report is for lot {said!r}, not {lot!r}")
     if errors:
         return None, "INVALID", errors[:10]
     if not gate.sha_match(data["commit_sha"], commit):
@@ -191,7 +199,7 @@ def evaluate(audit_dir: Path, app_map: dict, policy: dict, review_policy: dict, 
             lots_out.append(row)
             continue
         seen_files.add(path.name)
-        data, state, errors = load_report(path, schema, agent, commit)
+        data, state, errors = load_report(path, schema, agent, commit, lot["id"])
         row["state"], row["errors"] = state, errors
         if data is None:
             reasons.append(f"lot {lot['id']} : rapport {'invalide' if state == 'INVALID' else 'd’un autre commit'}")
@@ -233,12 +241,13 @@ def evaluate(audit_dir: Path, app_map: dict, policy: dict, review_policy: dict, 
     statuses: dict[str, list[str]] = {}
     for source, rep in valid:
         for chk in rep["checks_executed"]:
-            statuses.setdefault(chk["name"], []).append(chk["status"])
-            if rep["tier"] == 0 or chk.get("tool"):
+            if source == CHECK_OWNER.get(chk["name"], "static-analysis"):
+                statuses.setdefault(chk["name"], []).append(chk["status"])
+            if source in TIER0 or chk.get("tool"):
                 checks_out.append({"name": chk["name"], "status": chk["status"], "source": source,
                                    "details": (chk.get("details") or "").splitlines()[0][:300] if chk.get("details") else ""})
     for name in review_policy["quality_gate"].get("mandatory_checks", []):
-        if not {"PASSED", "FAILED"} & set(statuses.get(name, [])):
+        if not statuses.get(name) or set(statuses[name]) - {"PASSED", "FAILED"}:
             reasons.append(f"contrôle obligatoire « {name} » non exécuté")
     checks_out.sort(key=lambda c: (c["name"], c["source"]))
 
@@ -254,11 +263,11 @@ def evaluate(audit_dir: Path, app_map: dict, policy: dict, review_policy: dict, 
                 "title": f["title"], "file": f["file"], "line": f["line"],
                 "finding_type": f.get("finding_type", "CONFIRMED"), "confidence": f["confidence"],
                 "effort": f.get("effort"), "evidence": f["evidence"][:1000], "impact": f["impact"],
-                "recommendation": f["recommendation"], "sources": [f"{source}:{f['id']}"], "also": [],
+                "recommendation": f["recommendation"], "sources": [f"{source}:{f['id']}"], "also": [], "merged": [],
                 "excepted": fp in exceptions,
             }
-            here = by_place.setdefault((domain, f["file"], f["line"]), []) if f["file"] and f["line"] else []
-            # same place, another reviewer: the same defect. The same reviewer
+            here = by_place.setdefault((f["category"], f["file"], f["line"]), []) if f["file"] and f["line"] else []
+            # same place, same category, another reviewer: the same defect. The same reviewer
             # reporting two findings on one line means two defects.
             same = merged.get(fp) or next((m for m in here if not reviewers_of(m) & reviewers_of(new)), None)
             if same is None:
@@ -287,14 +296,17 @@ def evaluate(audit_dir: Path, app_map: dict, policy: dict, review_policy: dict, 
 
     # ---------------- domains ----------------------------------------------
     domains_out = []
+    min_coverage = float(scoring["min_coverage_pct"])
     for d, cfg in domains_cfg.items():
         own = [f for f in active if f["domain"] == d]
         lead_lots = [lot for lot in lots_out if lot["agent"] == cfg["lead"]]
+        given = sum(lot["files"] for lot in lead_lots)
+        coverage = round(100 * sum(lot["files_read"] for lot in lead_lots) / given, 1) if given else None
         if cfg["lead"] not in app_map["required_agents"]:
             status = "PARTIAL" if own else "NOT_APPLICABLE"
         elif lead_lots and all(lot["state"] == "OK" for lot in lead_lots):
             status = "ASSESSED"
-        elif any(lot["state"] in ("OK", "PARTIAL") for lot in lead_lots):
+        elif coverage is not None and coverage >= min_coverage:
             status = "PARTIAL"
         else:
             status = "NOT_ASSESSED"
@@ -303,15 +315,19 @@ def evaluate(audit_dir: Path, app_map: dict, policy: dict, review_policy: dict, 
             score, penalty = score_of(own, scoring)
         domains_out.append({
             "id": d, "label": cfg["label"], "lead": cfg["lead"], "status": status, "weight": cfg.get("weight", 0),
-            "score": score, "grade": grade_of(score, scoring["grades"]), "penalty": penalty,
+            "score": score, "grade": grade_of(score, scoring["grades"]), "penalty": penalty, "coverage_pct": coverage,
             "counts": {s: sum(1 for f in own if f["severity"] == s) for s in aplib.SEVERITIES},
         })
         if status == "NOT_ASSESSED":
-            reasons.append(f"domaine « {cfg['label']} » non évalué (relecteur {cfg['lead']} sans rapport valide)")
+            reasons.append(f"domaine « {cfg['label']} » non évalué (relecteur {cfg['lead']} : {coverage or 0:g} % des fichiers lus, "
+                           f"minimum {min_coverage:g} %)")
 
     scored = [d for d in domains_out if d["score"] is not None and d["weight"] > 0]
     total_w = sum(d["weight"] for d in scored)
-    g_score = round(sum(d["score"] * d["weight"] for d in scored) / total_w) if total_w else None
+    applicable_w = sum(d["weight"] for d in domains_out if d["status"] != "NOT_APPLICABLE")
+    # a global grade that rests on a minority of the domains would say nothing of the application
+    enough = total_w and 100 * total_w >= min_coverage * applicable_w
+    g_score = round(sum(d["score"] * d["weight"] for d in scored) / total_w) if enough else None
     g_grade = grade_of(g_score, scoring["grades"])
     cap = scoring.get("critical_caps_global_grade")
     capped = False
@@ -320,31 +336,46 @@ def evaluate(audit_dir: Path, app_map: dict, policy: dict, review_policy: dict, 
             g_grade, capped = cap, True
 
     # ---------------- completeness -----------------------------------------
+    for agent in policy["routing"]["always"]:
+        if agent not in app_map["required_agents"]:
+            reasons.append(f"relecteur obligatoire « {agent} » absent de la cartographie")
+    if orphans := app_map.get("orphans"):
+        reasons.append(f"{len(orphans)} fichier(s) à lire attribué(s) à aucun relecteur : {', '.join(orphans[:5])}")
     unread_source = [e["path"] for e in app_map.get("excluded", []) if e.get("unread_source")]
     if unread_source:
         reasons.append(f"{len(unread_source)} fichier(s) de code, de configuration ou de base de données lu(s) par personne "
                        "(trop volumineux, générés ou dans un dossier de construction)")
     to_read = sorted({p for lot in app_map["lots"] for p in lot["files"]})
     read = {p for lot, src in zip(app_map["lots"], lots_out) for p in lot["files"] if p not in src["unread"]}
-    coverage = round(100 * len(read) / len(to_read), 1) if to_read else 100.0
+    coverage_all = round(100 * len(read) / len(to_read), 1) if to_read else 100.0
     completeness = {"status": "PARTIAL" if reasons else "COMPLETE", "files_to_read": len(to_read),
-                    "files_read": len(read), "coverage_pct": coverage, "reasons": sorted(set(reasons))}
+                    "files_read": len(read), "coverage_pct": coverage_all, "reasons": sorted(set(reasons))}
 
     # ---------------- comparison -------------------------------------------
     comparison = None
     if previous:
         prev_domains = {d["id"]: d for d in previous.get("domains", [])}
         before = previous.get("context") or {}
+        now = {d["id"]: d["status"] for d in domains_out}
+        same_status = {d: s["status"] == now.get(d) for d, s in prev_domains.items()}
+        same_scope = previous["live"] == bool(app_map.get("live"))
+        changed = [] if same_scope else ["périmètre : " + " → ".join(
+            "code et application en service" if x else "code uniquement" for x in (previous["live"], app_map.get("live")))]
+        if (previous["completeness"], previous["coverage_pct"]) != (completeness["status"], coverage_all):
+            changed.append(f"complétude : {previous['completeness']} ({previous['coverage_pct']} % lus) → "
+                           f"{completeness['status']} ({coverage_all} % lus)")
         comparison = {
-            "warnings": [f"{label} : {before.get(key, UNKNOWN)} → {context[key]}" for key, label in CONTEXT.items()
+            "warnings": changed + [f"{label} : {before.get(key, UNKNOWN)} → {context[key]}" for key, label in CONTEXT.items()
                          if before.get(key, UNKNOWN) != context[key]],
             "previous_commit": previous.get("commit_sha"), "previous_date": previous.get("generated_on"),
             "global_score_delta": (g_score - previous["global"]["score"])
-            if g_score is not None and previous.get("global", {}).get("score") is not None else None,
+            if g_score is not None and previous["global"]["score"] is not None and same_scope
+            and len(same_status) == len(now) and all(same_status.values()) else None,
             "previous_global_score": previous.get("global", {}).get("score"),
             "domains": [{"id": d["id"], "previous": prev_domains.get(d["id"], {}).get("score"), "current": d["score"],
                          "delta": d["score"] - prev_domains[d["id"]]["score"]
-                         if d["score"] is not None and prev_domains.get(d["id"], {}).get("score") is not None else None}
+                         if d["score"] is not None and same_status.get(d["id"])
+                         and prev_domains[d["id"]]["score"] is not None else None}
                         for d in domains_out],
             "counts_delta": {s: counts[s] - int(previous.get("counts", {}).get(s, 0)) for s in aplib.SEVERITIES},
         }
@@ -409,11 +440,12 @@ def to_markdown(res: dict, app_map: dict, policy: dict) -> str:
     for d in res["domains"]:
         c = d["counts"]
         out.append(f"| {d['label']} | {d['grade'] or '—'} | {d['score'] if d['score'] is not None else '—'} | "
-                   f"{c['CRITICAL']} | {c['HIGH']} | {c['MEDIUM']} | {c['LOW']} | {STATE_FR[d['status']]} |")
+                   f"{c['CRITICAL']} | {c['HIGH']} | {c['MEDIUM']} | {c['LOW']} | {STATE_FR[d['status']]}"
+                   + (f" ({d['coverage_pct']:g} % lus)" if d["coverage_pct"] is not None and d["status"] != "ASSESSED" else "") + " |")
     cmp_ = res["comparison"]
     if cmp_:
         out += ["", "## Évolution depuis l'audit précédent", "",
-                f"Audit précédent : `{str(cmp_['previous_commit'])[:12]}` du {cmp_['previous_date']}. "
+                f"Audit précédent : {_code(cmp_['previous_commit'][:12])} du {_txt(cmp_['previous_date'])}. "
                 f"Note globale : {cmp_['previous_global_score']} → {g['score']} ({_signed(cmp_['global_score_delta'])}).", ""]
         if cmp_["warnings"]:
             out += ["> Comparaison à prendre avec prudence, les conditions ont changé — "
@@ -441,7 +473,7 @@ def to_markdown(res: dict, app_map: dict, policy: dict) -> str:
                 f"- Impact : {_txt(f['impact'])}", f"- Recommandation : {_txt(f['recommendation'])}",
                 f"- Sources : {_txt(', '.join(f['sources']))}"]
         if f["also"]:
-            out.append(f"- Aussi décrit comme : {_txt(' ; '.join(f['also']))}")
+            out.append(f"- Aussi décrit comme (détail dans `audit.json`) : {_txt(' ; '.join(f['also']))}")
         out.append("")
 
     active = [f for f in res["findings"] if not f["excepted"]]
@@ -524,22 +556,52 @@ def to_markdown(res: dict, app_map: dict, policy: dict) -> str:
 def history_entry(res: dict) -> dict:
     return {"schema": "audit-history/1", "commit_sha": res["commit_sha"], "generated_on": res["generated_on"],
             "context": res["context"], "global": res["global"], "counts": res["counts"], "completeness": res["completeness"]["status"],
+            "coverage_pct": res["completeness"]["coverage_pct"], "live": res["live"],
             "domains": [{"id": d["id"], "score": d["score"], "grade": d["grade"], "status": d["status"]}
                         for d in res["domains"]]}
 
 
-def latest_history(history: Path, current_name: str) -> dict | None:
+def _score(value) -> int | None:
+    if value is None or (type(value) is int and 0 <= value <= 100):
+        return value
+    raise ValueError("score")
+
+
+def previous_audit(data) -> dict | None:
+    """The fields used for the comparison, checked one by one; None when it is not the summary of an audit."""
+    try:
+        if data["schema"] not in ("audit-history/1", "audit-report/1"):
+            return None
+        if not re.fullmatch(r"[0-9a-f]{7,64}", data["commit_sha"]) or type(data["live"]) is not bool:
+            return None
+        done = data["completeness"]
+        status, pct = (done["status"], done["coverage_pct"]) if isinstance(done, dict) else (done, data["coverage_pct"])
+        if status not in ("COMPLETE", "PARTIAL"):
+            return None
+        return {
+            "commit_sha": data["commit_sha"], "generated_on": dt.date.fromisoformat(data["generated_on"]).isoformat(),
+            "live": data["live"], "completeness": status, "coverage_pct": float(pct),
+            "context": {k: str(data["context"].get(k, UNKNOWN))[:80] for k in CONTEXT},
+            "global": {"score": _score(data["global"]["score"])},
+            "counts": {s: int(data["counts"][s]) for s in aplib.SEVERITIES},
+            "domains": [{"id": str(d["id"]), "score": _score(d["score"]), "status": str(d["status"])} for d in data["domains"]],
+        }
+    except (KeyError, TypeError, ValueError, AttributeError):
+        return None
+
+
+def latest_history(history: Path, current_name: str, ignored: set[str] = frozenset()) -> dict | None:
     if not history.is_dir():
         return None
     for path in sorted(history.glob("*.json"), reverse=True):
-        if path.name == current_name:
+        if path.name == current_name or path.name in ignored or path.is_symlink():
             continue
         try:
             data = json.loads(path.read_text(encoding="utf-8"))
-        except (json.JSONDecodeError, UnicodeDecodeError):
+        except (ValueError, RecursionError):
             continue
-        if isinstance(data, dict) and data.get("schema") == "audit-history/1":
-            return data
+        if entry := previous_audit(data):
+            return entry
     return None
 
 
@@ -564,6 +626,8 @@ def main(argv=None) -> int:
     ap.add_argument("--no-history", action="store_true", help="do not record this audit")
     ap.add_argument("--list", action="store_true",
                     help="only print the findings, one per line, to prepare duplicates.json")
+    ap.add_argument("--repository-exceptions", action="store_true",
+                    help="apply the exceptions.yaml of the audited repository (only if the user asked for it)")
     ap.add_argument("--harness", default=UNKNOWN, help="tool that ran the audit, as declared (comparison between audits)")
     ap.add_argument("--model", default=UNKNOWN, help="model of the reviewers, as declared")
     ap.add_argument("--strict", action="store_true", help="exit 2 when the audit is PARTIAL")
@@ -575,7 +639,7 @@ def main(argv=None) -> int:
         root = Path(aplib.git(root, "rev-parse", "--show-toplevel").strip())
     except RuntimeError:
         pass
-    paths = aplib.platform_paths(root)
+    paths = aplib.audit_paths(root)
     policy = aplib.load_yaml(paths["audit_policy"])
     review_policy = aplib.load_review_policy(paths)
     schema = aplib.load_json(paths["review_schema"])
@@ -588,13 +652,29 @@ def main(argv=None) -> int:
     if app_map.get("schema") != "app-map/1" or not app_map.get("commit_sha"):
         print(f"{map_path} is not an application map", file=sys.stderr)
         return 3
-    exceptions, exc_notes = gate._load_exceptions(paths["exceptions"], today)
+    # exceptions written in the audited repository hide its own findings: the user decides
+    foreign = paths["exceptions"].resolve() != (aplib.PLATFORM_DIR / "policies" / "exceptions.yaml").resolve()
+    if foreign and not args.repository_exceptions:
+        exceptions, exc_notes = {}, ["exceptions du dépôt audité non appliquées (--repository-exceptions, à la demande de l'utilisateur)"]
+    else:
+        exceptions, exc_notes = gate._load_exceptions(paths["exceptions"], today)
+        if foreign:
+            exc_notes.append(f"{len(exceptions)} exception(s) écrite(s) dans le dépôt audité appliquée(s) à la demande de l'utilisateur")
 
     history = args.history_dir or (args.dir / "history")
     # one entry per audit: running the report again for the same audit replaces its entry
     stamp = f"{today.isoformat()}T000000Z" if args.today or not app_map.get("started_at") else app_map["started_at"]
     name = f"{stamp}-{app_map['commit_sha'][:12]}.json"
-    previous = aplib.load_json(args.previous) if args.previous else latest_history(history, name)
+    if args.previous:
+        previous = previous_audit(aplib.load_json(args.previous))
+        if previous is None:
+            print(f"{args.previous} is not the summary of an audit", file=sys.stderr)
+            return 3
+    else:
+        # entries delivered with the repository were not written by an audit of this user
+        tracked = set() if args.history_dir else {
+            Path(p).name for p in aplib.git(root, "ls-files", "-z", "--", ".agent-reports", check=False).split("\0") if p}
+        previous = latest_history(history, name, tracked)
 
     res = evaluate(args.dir, app_map, policy, review_policy, schema, exceptions, previous, today, {
         "platform_version": str(aplib.load_yaml(paths["agents_registry"]).get("platform_version", UNKNOWN)),
@@ -611,13 +691,11 @@ def main(argv=None) -> int:
         print("internal error, audit output invalid: " + "; ".join(errs[:5]), file=sys.stderr)
         return 3
     out = args.out or (args.dir / "audit.json")
-    out.parent.mkdir(parents=True, exist_ok=True)
-    out.write_text(aplib.dump_json(res), encoding="utf-8")
+    aplib.write_output(out, aplib.dump_json(res), root)
     md = to_markdown(res, app_map, policy)
-    (args.markdown or (args.dir / "audit.md")).write_text(md, encoding="utf-8")
+    aplib.write_output(args.markdown or (args.dir / "audit.md"), md, root)
     if not args.no_history:
-        history.mkdir(parents=True, exist_ok=True)
-        (history / name).write_text(aplib.dump_json(history_entry(res)), encoding="utf-8")
+        aplib.write_output(history / name, aplib.dump_json(history_entry(res)), root)
     sys.stdout.write(md)
     return 2 if args.strict and res["completeness"]["status"] == "PARTIAL" else 0
 

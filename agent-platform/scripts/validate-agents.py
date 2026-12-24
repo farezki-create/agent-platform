@@ -138,7 +138,7 @@ def check_audit_policy(root: Path, reg: dict, r: Report) -> None:
         files = cfg.get("files") or {}
         if agent in always and not cfg.get("max_lots") and set(files) == {"kinds"}:
             exhaustive |= set(files["kinds"])
-    missing = {"code", "test", "config", "database", "infra", "other"} - exhaustive
+    missing = {"code", "test", "config", "database", "infra", "prompt", "other"} - exhaustive
     if missing:
         r.err(f"audit-policy: files of kind {sorted(missing)} have no exhaustive reviewer: they could be left unread")
 

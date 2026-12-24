@@ -91,9 +91,9 @@ def collect_repo_content(root: Path, max_bytes: int = 1_000_000) -> tuple[list[d
 TIMED_OUT = 124
 
 
-def _run(cmd: list[str], cwd: Path) -> subprocess.CompletedProcess:
+def _run(cmd: list[str], cwd: Path, env: dict | None = None) -> subprocess.CompletedProcess:
     try:
-        return subprocess.run(cmd, cwd=cwd, capture_output=True, text=True, errors="replace",
+        return subprocess.run(cmd, cwd=cwd, env=env, capture_output=True, text=True, errors="replace",
                               timeout=TIMEOUT, check=False)
     except subprocess.TimeoutExpired:
         return subprocess.CompletedProcess(cmd, TIMED_OUT, "", f"no answer after {TIMEOUT} s")
@@ -101,7 +101,18 @@ def _run(cmd: list[str], cwd: Path) -> subprocess.CompletedProcess:
 
 def run_external(root: Path, changed: list[str], tmp: Path,
                  whole_repo: bool = False) -> tuple[list[dict], list[dict], list[str]]:
+    """External tools, when installed.
+
+    whole_repo (audit): the repository is not trusted. The tools get a reduced
+    environment and not the configuration of the repository; those that would
+    still load it (it can name code to run) are skipped.
+    """
     findings, checks, limits = [], [], []
+    env = aplib.reduced_env() if whole_repo else None
+    if whole_repo:
+        for name in (".gitleaksignore", ".semgrepignore"):
+            if (root / name).exists():
+                limits.append(f"The repository has a {name}: the paths or results it lists may be missing here.")
     sql = [f for f in changed if f.endswith(".sql") and (root / f).exists()]
     migrations = [f for f in sql if "/migrations/" in f]
     tf_dirs = sorted({str(Path(f).parent) for f in changed if f.endswith((".tf", ".tfvars")) and (root / f).exists()})
@@ -113,8 +124,12 @@ def run_external(root: Path, changed: list[str], tmp: Path,
     # Gitleaks (whole working tree, redacted)
     if shutil.which("gitleaks"):
         out = tmp / "gitleaks.json"
+        neutral = []
+        if whole_repo:  # else gitleaks reads the .gitleaks.toml of the repository
+            (tmp / "gitleaks.toml").write_text("[extend]\nuseDefault = true\n", encoding="utf-8")
+            neutral = ["--config", str(tmp / "gitleaks.toml")]
         p = _run(["gitleaks", "detect", "--no-banner", "--redact", "--no-git", "--source", ".",
-                  "--report-format", "json", "--report-path", str(out)], root)
+                  "--report-format", "json", "--report-path", str(out), *neutral], root, env)
         try:
             items = json.loads(out.read_text()) if out.exists() else []
             for it in items:
@@ -138,7 +153,7 @@ def run_external(root: Path, changed: list[str], tmp: Path,
     # Semgrep on changed code files
     if shutil.which("semgrep") and code:
         p = _run(["semgrep", "scan", "--config", "p/default", "--json", "--quiet", "--metrics", "off",
-                  *(["."] if whole_repo else code)], root)
+                  *(["."] if whole_repo else code)], root, env)
         try:
             res = json.loads(p.stdout or "{}")
             sev = {"ERROR": "HIGH", "WARNING": "MEDIUM", "INFO": "LOW"}
@@ -166,7 +181,9 @@ def run_external(root: Path, changed: list[str], tmp: Path,
 
     # Trivy (dependencies, misconfig)
     if shutil.which("trivy"):
-        p = _run(["trivy", "fs", "--format", "json", "--quiet", "--scanners", "vuln,misconfig", "."], root)
+        # trivy reads trivy.yaml and .trivyignore in the current directory
+        p = _run(["trivy", "fs", "--format", "json", "--quiet", "--scanners", "vuln,misconfig",
+                  str(root) if whole_repo else "."], tmp if whole_repo else root, env)
         try:
             res = json.loads(p.stdout or "{}")
             n = 0
@@ -193,13 +210,14 @@ def run_external(root: Path, changed: list[str], tmp: Path,
 
     # Database and IaC linters: status only, interpreted by the specialists.
     for name, tool, files, cmd in [
-        ("sql-sqlfluff", "sqlfluff", sql, ["sqlfluff", "lint", "--dialect", "postgres", "--format", "json"]),
+        ("sql-sqlfluff", "sqlfluff", sql, ["sqlfluff", "lint", "--dialect", "postgres", "--format", "json",
+                                      *(["--ignore-local-config"] if whole_repo else [])]),
         ("migration-squawk", "squawk", migrations, ["squawk", "--reporter", "json"]),
     ]:
         if not files:
             continue
         if shutil.which(tool):
-            p = _run(cmd + files, root)
+            p = _run(cmd + files, root, env)
             checks.append({"name": name, "tool": tool, "status": "ERROR" if p.returncode == TIMED_OUT else "PASSED" if p.returncode == 0 else "FAILED",
                            "mandatory": False, "details": (p.stdout or p.stderr)[-1500:]})
         else:
@@ -208,12 +226,16 @@ def run_external(root: Path, changed: list[str], tmp: Path,
                              ("iac-checkov", "checkov", lambda d: ["checkov", "-d", d, "--compact", "--quiet"])]:
         if not tf_dirs:
             continue
+        if whole_repo:
+            skipped(name, tool, "not run in an audit: it loads the configuration of the repository, which can name code to run")
+            limits.append(f"{tool} not run: run it yourself on a repository you trust.")
+            continue
         if not shutil.which(tool):
             skipped(name, tool, f"{tool} not installed")
             continue
         outs, ok = [], True
         for d in tf_dirs:
-            p = _run(cmdf(d), root)
+            p = _run(cmdf(d), root, env)
             ok = ok and p.returncode == 0
             outs.append(f"[{d}] exit {p.returncode}: {(p.stdout or p.stderr)[-400:]}")
         checks.append({"name": name, "tool": tool, "status": "PASSED" if ok else "FAILED",
@@ -239,7 +261,7 @@ def main(argv=None) -> int:
         root = Path(aplib.git(root, "rev-parse", "--show-toplevel").strip())
     except RuntimeError:
         pass
-    paths = aplib.platform_paths(root)
+    paths = aplib.audit_paths(root) if args.all else aplib.platform_paths(root)
     sec_policy = aplib.load_security_policy(paths)
     review_policy = aplib.load_review_policy(paths)
     di = aplib.load_script("detect-impact")
@@ -261,6 +283,10 @@ def main(argv=None) -> int:
         limitations += notes
         commit = args.commit or aplib.head_sha(root, args.head or "HEAD")
     findings, secret_check = secret_scan(changes, sec_policy, whole_files=args.all)
+    if args.all:
+        allow = sec_policy.get("secret_scan_allowlist_paths", [])
+        if allowed := sum(1 for ch in changes if aplib.match_any(ch["path"], allow)):
+            limitations.append(f"{allowed} file(s) not scanned for secrets (lock files and paths allow-listed by the platform)")
     if notes_trunc := [n for n in limitations if "larger than" in n]:
         secret_check.update(status="ERROR", details="diff too large to scan: " + notes_trunc[0])
     checks = [secret_check]
@@ -284,8 +310,7 @@ def main(argv=None) -> int:
     }
     text = aplib.dump_json(report)
     if args.out:
-        args.out.parent.mkdir(parents=True, exist_ok=True)
-        args.out.write_text(text, encoding="utf-8")
+        aplib.write_output(args.out, text, root)
         print(f"static analysis: {report['status']} ({len(findings)} finding(s))", file=sys.stderr)
     else:
         sys.stdout.write(text)

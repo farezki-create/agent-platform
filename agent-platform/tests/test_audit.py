@@ -11,6 +11,7 @@ import json
 import os
 import stat
 import tempfile
+import shutil
 import threading
 import time
 import unittest
@@ -350,17 +351,251 @@ class Scores(AuditRepo):
         reasons = " ".join(self.audit()["completeness"]["reasons"])
         self.assertIn("live-evidence", reasons)
 
-    def test_save_reports_keeps_the_lots_apart(self):
+    def save(self, reports, agent, lot, *args):
         env = self.repo.path / "env.json"
+        env.write_text(json.dumps({"reports": reports}))
+        return self.script("save-reports.py", "--dir", str(self.dir / "reports"), "--input", str(env),
+                           "--agent", agent, "--lot", lot, *args)
+
+    def test_an_answer_cannot_replace_the_report_of_another_reviewer_or_lot(self):
+        sec, cr = report("security-reviewer", sha=self.sha), report("code-reviewer", sha=self.sha)
+        for reports in ([sec], [cr, sec], [], [{**cr, "scope": {"mode": "audit", "lot": "code-reviewer#2"}}]):
+            self.assertEqual(self.save(reports, "code-reviewer", "1").returncode, 1)
+        self.assertFalse((self.dir / "reports").exists())
+        self.assertEqual(self.save([cr], "code-reviewer", "1").returncode, 0)
+        self.assertEqual(self.save([cr], "code-reviewer", "1").returncode, 1)
+        self.assertEqual(self.save([cr], "code-reviewer", "1", "--retry").returncode, 0)
+
+    def test_report_of_another_lot_is_invalid(self):
+        self.deliver(self.map())
+        path = self.dir / "reports/code-reviewer--1.json"
+        rep = json.loads(path.read_text())
+        path.write_text(json.dumps({**rep, "scope": {**rep["scope"], "lot": "code-reviewer#7"}}))
+        self.assertEqual(next(x for x in self.audit()["lots"] if x["id"] == "code-reviewer#1")["state"], "INVALID")
+
+    def test_missing_mandatory_reviewer_or_orphan_file_makes_the_audit_partial(self):
+        m = self.map()
+        m["required_agents"].remove("security-reviewer")
+        m["lots"] = [x for x in m["lots"] if x["agent"] != "security-reviewer"]
+        self.deliver({**m, "orphans": ["src/x.ts"]})
+        (self.dir / "app-map.json").write_text(json.dumps({**m, "orphans": ["src/x.ts"]}))
+        done = self.audit("--strict", rc=2)["completeness"]
+        self.assertEqual(done["status"], "PARTIAL")
+        self.assertIn("security-reviewer", " ".join(done["reasons"]))
+        self.assertIn("src/x.ts", " ".join(done["reasons"]))
+
+    def test_a_reviewer_cannot_declare_the_secret_scan_done(self):
+        m = self.map()
+        done = [{"name": "secret-scan", "status": "PASSED", "mandatory": True}]
+        for status in ("ERROR", "SKIPPED"):
+            self.deliver(m, checks_executed=done)
+            path = self.dir / "reports/static-analysis.json"
+            rep = json.loads(path.read_text())
+            path.write_text(json.dumps({**rep, "checks_executed": [{**done[0], "status": status}]}))
+            self.assertIn("secret-scan", " ".join(self.audit("--strict", rc=2)["completeness"]["reasons"]))
+
+    def test_domain_nobody_read_gets_no_score(self):
+        self.deliver(self.map())
+        path = self.dir / "reports/security-reviewer--1.json"
+        rep = json.loads(path.read_text())
+        rep["scope"]["files"] = []
+        path.write_text(json.dumps(rep))
+        sec = next(d for d in self.audit()["domains"] if d["id"] == "security")
+        self.assertEqual((sec["status"], sec["score"], sec["coverage_pct"]), ("NOT_ASSESSED", None, 0.0))
+
+    def test_no_global_grade_when_most_domains_are_not_assessed(self):
+        m = self.map()
+        self.deliver(m, skip={x["id"] for x in m["lots"] if x["agent"] != "privacy-reviewer"})
+        self.assertIsNone(self.audit()["global"]["score"])
+
+    def test_comparison_of_different_scopes_gives_a_warning_and_no_delta(self):
+        m = self.map()
+        self.deliver(m)
+        self.audit("--today", "2026-01-01")
+        (self.dir / "reports/security-reviewer--1.json").unlink()
+        cmp_ = self.audit("--today", "2026-02-01")["comparison"]
+        self.assertIsNone(cmp_["global_score_delta"])
+        self.assertIsNone(next(d for d in cmp_["domains"] if d["id"] == "security")["delta"])
+        self.assertIn("complétude", " ".join(cmp_["warnings"]))
+        self.deliver(self.map("--live"))
+        self.assertIn("périmètre", " ".join(self.audit("--today", "2026-03-01")["comparison"]["warnings"]))
+
+    def test_history_delivered_with_the_repository_is_ignored(self):
+        m = self.map()
+        self.deliver(m)
+        self.audit("--today", "2026-01-01")
+        entry = next((self.dir / "history").iterdir())
+        good = json.loads(entry.read_text())
+        self.assertIsNotNone(self.audit("--today", "2026-02-01")["comparison"])
+        for path in (self.dir / "history").iterdir():
+            path.unlink()
+        for bad in ({**good, "commit_sha": "x` # A"}, {**good, "generated_on": "hier"}, {**good, "global": {"score": 900}}, []):
+            entry.write_text(json.dumps(bad))
+            self.assertIsNone(self.audit("--no-history")["comparison"])
+        entry.write_text(json.dumps(good))
+        run(["git", "add", "-f", str(entry)], cwd=self.repo.path)
+        self.assertIsNone(self.audit("--no-history")["comparison"])
+
+    def test_exceptions_of_the_repository_apply_only_on_request(self):
+        import yaml
+        self.deliver(self.map(), {"security-reviewer": [finding(file="src/App.tsx", line=1)]})
+        fp = self.audit()["findings"][0]["fingerprint"]
+        exc = {"fingerprint": fp, "approved_by": "b", "reason": "r", "expires": "2999-01-01"}
+        path = self.repo.path / "agent-platform/policies/exceptions.yaml"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(yaml.safe_dump({"version": 1, "exceptions": [exc]}))
+        res = self.audit()
+        self.assertFalse(res["findings"][0]["excepted"])
+        self.assertIn("non appliquées", json.dumps(res["limitations"], ensure_ascii=False))
+        res = self.audit("--repository-exceptions")
+        self.assertTrue(res["findings"][0]["excepted"])
+        self.assertIn("à la demande", json.dumps(res["limitations"], ensure_ascii=False))
+
+    def test_merged_findings_keep_their_full_text_and_need_the_same_category(self):
+        a = finding(severity="MEDIUM", title="slow", file="src/App.tsx", line=2, category="performance")
+        b = finding(severity="HIGH", blocking=True, title="open", file="src/App.tsx", line=2)
+        self.deliver(self.map(), {"code-reviewer": [a], "security-reviewer": [b]})
+        self.assertEqual(len(self.audit()["findings"]), 2)
+        c = finding(severity="MEDIUM", title="weak", file="src/App.tsx", line=2, recommendation="other advice")
+        self.deliver(self.map(), {"code-reviewer": [c], "security-reviewer": [b]})
+        fs = self.audit()["findings"]
+        self.assertEqual([(f["title"], [m["recommendation"] for m in f["merged"]]) for f in fs], [("open", ["other advice"])])
+
+    def test_save_reports_keeps_the_lots_apart(self):
         for lot in ("1", "2"):
-            env.write_text(json.dumps(report("code-reviewer", sha=self.sha)))
-            p = self.script("save-reports.py", "--dir", str(self.dir / "reports"), "--input", str(env), "--lot", lot)
-            self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
+            self.assertEqual(self.save([report("code-reviewer", sha=self.sha)], "code-reviewer", lot).returncode, 0)
         self.assertEqual(sorted(p.name for p in (self.dir / "reports").iterdir()),
                          ["code-reviewer--1.json", "code-reviewer--2.json"])
 
 
+class HostileRepository(AuditRepo):
+    """The audited repository cannot shape its own audit."""
+
+    def test_its_registry_cannot_remove_a_reviewer(self):
+        import yaml
+        reg = aplib.load_yaml(SRC / "agent-platform/registry/agents.yaml")
+        rel = "agent-platform/registry/agents.yaml"
+        without = {**reg, "agents": [a for a in reg["agents"] if a["id"] != "security-reviewer"]}
+        old = {**reg, "platform_version": "1.1.0",
+               "agents": [{k: v for k, v in a.items() if k != "modes"} for a in reg["agents"][:5]]}
+        expected = self.map()["required_agents"]
+        for content in (without, old):
+            self.repo.write(rel, yaml.safe_dump(content))
+            self.repo.commit("registry")
+            self.assertLessEqual(set(expected), set(self.map()["required_agents"]))
+
+    def test_unknown_reviewer_stops_the_map(self):
+        with self.assertRaises(map_mod.UnknownAgent):
+            map_mod.route([], {"routing": {"always": {"nobody": {}}}}, {}, set(), False)
+
+    def test_its_allow_list_does_not_hide_its_secrets(self):
+        self.repo.write("agent-platform/policies/security-policy.yaml",
+                        "secret_scan_allowlist_paths: ['**']\nsecret_patterns: []\n")
+        self.repo.write("src/k.ts", f"const k = '{FAKE_KEY}';\n")
+        self.repo.commit("secret")
+        rep = json.loads(self.script("run-static-analysis.py", "--all", "--no-external").stdout)
+        self.assertIn("src/k.ts", [f["file"] for f in rep["findings"]])
+
+    def test_links_of_the_repository_are_never_followed(self):
+        outside = Path(tempfile.mkdtemp(dir=self.repo.path.parent))
+        try:
+            (outside / "keep").write_text("mine")
+            (self.repo.path / ".agent-reports").symlink_to(outside)
+            out = str(self.dir / "app-map.json")
+            for script, args in (("map-app.py", ("--new-audit", "--out", out)), ("map-app.py", ("--out", out)),
+                                 ("run-static-analysis.py", ("--all", "--no-external", "--out", out)),
+                                 ("run-project-checks.py", ("--out", out)), ("run-deps-audit.py", ("--out", out)),
+                                 ("live-evidence.py", ("--validate", "--dir", str(self.dir)))):
+                p = self.script(script, *args)
+                self.assertNotEqual(p.returncode, 0, script)
+                self.assertIn("symbolic link", p.stderr, script)
+            self.assertEqual([p.name for p in outside.iterdir()], ["keep"])
+        finally:
+            shutil.rmtree(outside)
+
+    def test_a_linked_output_file_is_refused(self):
+        mine = self.repo.path / "mine"
+        mine.write_text("mine")
+        self.dir.mkdir(parents=True, exist_ok=True)
+        (self.dir / "app-map.json").symlink_to(mine)
+        self.assertNotEqual(self.script("map-app.py", "--out", str(self.dir / "app-map.json")).returncode, 0)
+        self.assertEqual(mine.read_text(), "mine")
+
+    def test_new_audit_removes_old_inputs_and_keeps_the_history(self):
+        self.deliver(self.map())
+        self.audit()
+        self.map("--new-audit")
+        self.assertFalse((self.dir / "reports").exists())
+        self.assertTrue(list((self.dir / "history").iterdir()))
+        p = self.script("map-app.py", "--new-audit", "--out", str(self.repo.path / "src/app-map.json"))
+        self.assertNotEqual(p.returncode, 0)
+
+    def test_nothing_of_the_project_runs_without_the_user(self):
+        self.repo.write("package.json", json.dumps({"scripts": {"test": "touch ran"}}))
+        (self.repo.path / "node_modules").mkdir()
+        self.assertIn("npm run test", self.script("run-project-checks.py", "--plan").stdout)
+        rep = json.loads(self.script("run-project-checks.py").stdout)
+        self.assertEqual((rep["status"], {c["status"] for c in rep["checks_executed"]}), ("INCOMPLETE", {"SKIPPED"}))
+        self.assertFalse((self.repo.path / "ran").exists())
+
+    def test_external_tools_get_neither_its_configuration_nor_the_keys(self):
+        self.repo.write("infra/main.tf", "x = 1\n")
+        self.repo.write("db/a.sql", "select 1;\n")
+        self.repo.write(".gitleaks.toml", "[allowlist]\npaths = ['.*']\n")
+        self.repo.commit("infra")
+        log = self.repo.path / "seen"
+        body = (f"import json, os, sys\nopen({str(log)!r}, 'a').write(json.dumps([os.path.basename(sys.argv[0]), sys.argv[1:], "
+                "sorted(os.environ)]) + '\\n')\nprint('[]')\n")
+        with fake_tools(**{t: body for t in ("gitleaks", "sqlfluff", "tflint", "checkov")}) as env:
+            rep = json.loads(self.script("run-static-analysis.py", "--all", env={**env, "MY_TOKEN": "x"}).stdout)
+        seen = {n: (argv, names) for n, argv, names in map(json.loads, log.read_text().splitlines())}
+        self.assertNotIn("tflint", seen)
+        self.assertNotIn("checkov", seen)
+        self.assertIn("--ignore-local-config", seen["sqlfluff"][0])
+        self.assertIn("--config", seen["gitleaks"][0])
+        for _, names in seen.values():
+            self.assertNotIn("MY_TOKEN", names)
+        self.assertTrue(any("not run" in x for x in rep["limitations"]))
+
+    def test_prompts_are_read_whatever_their_extension(self):
+        for rel in ("src/prompts/system.md", "prompts/a.txt", "src/chat.prompt", "src/reply.j2"):
+            self.repo.write(rel, "You are an assistant.\n")
+        self.repo.commit("prompts")
+        m = self.map()
+        for rel in ("src/prompts/system.md", "prompts/a.txt", "src/chat.prompt", "src/reply.j2"):
+            readers = {x["agent"] for x in m["lots"] if rel in x["files"]}
+            self.assertLessEqual({"code-reviewer", "security-reviewer", "ai-llm-reviewer"}, readers, rel)
+
+    def test_malformed_package_json_stops_nothing(self):
+        for content in ("[]", '{"dependencies": [1], "scripts": "x"}'):
+            self.repo.write("package.json", content)
+            self.repo.commit("pkg")
+            self.map()
+            self.assertEqual(self.script("run-project-checks.py").returncode, 0)
+
+    def test_sql_names_are_folded_and_rollbacks_ignored(self):
+        ev = map_mod.sql_events('create table Orders (id int);\nalter table orders enable row level security;\n'
+                                'create table "Mixed" (id int);\n-- migrate:down\ndrop table orders;\n')
+        self.assertEqual([(e, t) for _, e, t, _ in ev],
+                         [("create", "public.orders"), ("rls-enable", "public.orders"), ("create", "public.Mixed")])
+
+
 class ProjectAndStaticChecks(AuditRepo):
+    def test_coverage_failure_is_not_a_test_failure(self):
+        for test, expected in (("true", [("LOW", "PRJ-001")]), ("exit 1", [("HIGH", "PRJ-001"), ("LOW", "PRJ-002")])):
+            self.repo.write("package.json", json.dumps({"scripts": {"test": test, "test:coverage": "exit 1"}}))
+            (self.repo.path / "node_modules").mkdir(exist_ok=True)
+            self.repo.write("src/a.test.ts", "")
+            self.repo.commit("t")
+            rep = json.loads(self.script("run-project-checks.py", "--trusted-by-user").stdout)
+            self.assertEqual([(f["severity"], f["id"]) for f in rep["findings"]], expected)
+
+    def test_old_coverage_file_is_not_reported(self):
+        self.repo.write("package.json", json.dumps({"scripts": {"test": "true"}}))
+        (self.repo.path / "node_modules").mkdir()
+        self.repo.write("coverage/coverage-summary.json", json.dumps({"total": {"lines": {"pct": 99}}}))
+        self.assertNotIn("99", self.script("run-project-checks.py", "--trusted-by-user", "--only", "test").stdout)
+
     def test_whole_repository_secret_scan_has_line_numbers(self):
         self.repo.write("src/k.ts", "// one\nconst k = 'AKIA" + "ABCDEFGHIJKLMNOP" + "';\n")
         self.repo.commit("secret")
@@ -416,7 +651,7 @@ class ProjectAndStaticChecks(AuditRepo):
         self.repo.write("package.json", json.dumps({"scripts": {
             "lint": f"echo key {FAKE_KEY} {pad} && echo {FAKE_DB_URL} && echo jean@exemple.fr $MY_TOKEN && exit 1"}}))
         (self.repo.path / "node_modules").mkdir()
-        out = self.script("run-project-checks.py", env=dict(os.environ, MY_TOKEN="plainvalue")).stdout
+        out = self.script("run-project-checks.py", "--trusted-by-user", env=dict(os.environ, MY_TOKEN="plainvalue")).stdout
         for leaked in ("ABCDEFGHIJKLMNOP", "GHIJKLMNOP", "hunter22", "jean@exemple.fr", "plainvalue"):
             self.assertNotIn(leaked, out)
 
@@ -441,7 +676,7 @@ class ProjectAndStaticChecks(AuditRepo):
         self.assertEqual((commands["test"], blocker), (["pytest", "-q"], "pytest is not installed"))
 
     def test_checks_are_skipped_not_passed_without_dependencies(self):
-        rep = json.loads(self.script("run-project-checks.py").stdout)
+        rep = json.loads(self.script("run-project-checks.py", "--trusted-by-user").stdout)
         self.assertEqual(rep["status"], "INCOMPLETE")
         self.assertEqual(aplib.validate(rep, SCHEMA), [])
         self.assertEqual({c["status"] for c in rep["checks_executed"]}, {"SKIPPED"})
@@ -450,7 +685,7 @@ class ProjectAndStaticChecks(AuditRepo):
     def test_failing_command_becomes_a_finding(self):
         self.repo.write("package.json", json.dumps({"scripts": {"lint": "echo broken && exit 1", "test": "true"}}))
         (self.repo.path / "node_modules").mkdir()
-        rep = json.loads(self.script("run-project-checks.py").stdout)
+        rep = json.loads(self.script("run-project-checks.py", "--trusted-by-user").stdout)
         status = {c["name"]: c["status"] for c in rep["checks_executed"]}
         self.assertEqual((status["project-lint"], status["project-test"]), ("FAILED", "PASSED"))
         self.assertIn("broken", rep["findings"][0]["evidence"])
@@ -466,7 +701,7 @@ class LiveEvidence(unittest.TestCase):
         self.tmp.cleanup()
 
     def target(self, *sources, **over):
-        self.put("target", {"confirmed_by_user": True, "sources": list(sources), "read_only": {"supabase": True},
+        self.put("target", {"confirmed_by_user": True, "sources": list(sources), "read_only": {"supabase": True, "vercel": True, "sentry": True},
                             "logs_accepted": True, **over})
 
     def put(self, name, data):
@@ -488,8 +723,9 @@ class LiveEvidence(unittest.TestCase):
         self.target("supabase")
         self.put("skipped", {"supabase-logs-api": "droit refusé"})
         self.put("sql-rls-disabled-tables", {"id": "sql-rls-disabled-tables", "rows": [
-            {"schema": "public", "table_name": "orders", "exposed": True},
-            {"schema": "public", "table_name": "internal", "exposed": False}]})
+            {"schema": "public", "table_name": "orders", "exposed": True, "from_extension": False},
+            {"schema": "public", "table_name": "spatial_ref_sys", "exposed": True, "from_extension": True},
+            {"schema": "public", "table_name": "internal", "exposed": False, "from_extension": False}]})
         rep = self.validate()
         self.assertEqual([f["title"] for f in rep["findings"]],
                          ["Table public.orders sans Row Level Security en production"])
@@ -563,9 +799,20 @@ class LiveEvidence(unittest.TestCase):
         self.target("supabase", read_only={})
         self.assertEqual(status(), ("SKIPPED", "SKIPPED"))
 
+    def test_every_connector_and_query_text_needs_its_agreement(self):
+        def status(op, data):
+            self.put(op, {"id": op, **data})
+            return {c["name"]: c["status"] for c in self.validate()["checks_executed"]}[f"live-{op}"]
+        for source, op in (("vercel", "vercel-project"), ("sentry", "sentry-issues")):
+            self.target(source, read_only={"supabase": True})
+            self.assertEqual(status(op, {"result": 1}), "SKIPPED")
+        self.target("supabase", logs_accepted=False)
+        self.assertEqual(status("sql-slow-statements", {"rows": []}), "SKIPPED")
+        self.assertFalse((self.dir / "live/sql-slow-statements.json").exists())
+
     def test_rows_are_never_misread_as_safe(self):
         op = next(o for o in live_mod.operations(POLICY) if o["id"] == "sql-rls-disabled-tables")
-        row = {"schema": "public", "table_name": "t"}
+        row = {"schema": "public", "table_name": "t", "from_extension": False}
         for value, n in ((True, 1), ("true", 1), ("t", 1), (False, 0), ("f", 0)):
             self.assertEqual(live_mod.row_findings(op, [{**row, "exposed": value}], 50)[1:], (n, None))
         for bad in (row, {**row, "exposed": None}, {**row, "exposed": "oui"}, "x"):
@@ -574,7 +821,7 @@ class LiveEvidence(unittest.TestCase):
     def test_truncated_findings_are_announced(self):
         self.target("supabase")
         self.put("sql-rls-disabled-tables", {"id": "sql-rls-disabled-tables", "rows": [
-            {"schema": "public", "table_name": f"t{i}", "exposed": True} for i in range(60)]})
+            {"schema": "public", "table_name": f"t{i}", "exposed": True, "from_extension": False} for i in range(60)]})
         rep = self.validate()
         self.assertEqual(len(rep["findings"]), 50)
         self.assertTrue(any("60 constats" in x for x in rep["limitations"]))
@@ -584,6 +831,33 @@ class LiveEvidence(unittest.TestCase):
         for leaked in ("jean", "it", "-- x", "v$", "cut"):
             self.assertNotIn(leaked, out.replace("with", ""))
         self.assertIn("b = $1", out)
+        out = live_mod.without_values("""select t1."2024", E'it\\'s jean' from t1 where nir = 1850175123456 and x = $2 and y > 1.5e3""")
+        self.assertEqual(out, """select t1."2024", '?' from t1 where nir = ? and x = $2 and y > ?""")
+
+    def test_policies_stay_readable_and_lose_their_secrets(self):
+        self.target("supabase")
+        row = {"schemaname": "public", "tablename": "t", "policyname": "p", "with_check": None}
+        self.put("sql-rls-policies", {"id": "sql-rls-policies", "rows": [
+            {**row, "qual": "(share_token = auth.uid())"}, {**row, "qual": "((share_token)::text = 'Zq81hdkw0'::text)"}]})
+        self.validate()
+        rows = json.loads((self.dir / "live/sql-rls-policies.json").read_text())["rows"]
+        self.assertEqual([r["qual"] for r in rows], ["(share_token = auth.uid())", "((share_token)::text = '<secret>'::text)"])
+
+    def test_missing_rights_are_a_limit_not_a_clean_result(self):
+        self.target("supabase")
+        self.put("sql-collector-role", {"id": "sql-collector-role", "rows": [
+            {"role": "ro", "bypasses_rls": "f", "reads_all_stats": False}]})
+        self.put("sql-slow-statements", {"id": "sql-slow-statements", "rows": [{"calls": 1, "query": "<insufficient privilege>"}]})
+        text = " ".join(self.validate()["limitations"])
+        for expected in ("soumis à la RLS", "toutes les statistiques", "masqué", "seuls le schéma public"):
+            self.assertIn(expected, text)
+
+    def test_scrubber_is_linear(self):
+        patterns = aplib.scrub_patterns(SECURITY)
+        for text in ("a-" * 60_000, "token" * 40_000, "a.b" * 40_000, "Key (" * 30_000, "x://" * 40_000, "eyJ" * 40_000, "abc: " * 40_000):
+            start = time.monotonic()
+            aplib.scrub(text, patterns)
+            self.assertLess(time.monotonic() - start, 10, text[:12])
 
     def test_every_live_query_is_read_only(self):
         for op in live_mod.operations(POLICY):
@@ -595,7 +869,8 @@ class LiveEvidence(unittest.TestCase):
                     "select * from pg_class c, users u", "select 1 from pg_class c join pg_namespace n on true, users u",
                     "select 1 union table users", "select * from (users join pg_class c on true)",
                     "select pg_read_file('/etc/passwd')", "select set_config('a','b',false)", "select 1 -- x",
-                    "select * from pg_authid", "select oid from pg_class for share", "select * from auth.users", "select $$x$$"):
+                    "select * from pg_authid", "select oid from pg_class for share", "select * from auth.users", "select $$x$$",
+                    "select u.* from (select oid as limit from pg_class) x join pg_class c on x . limit = c.oid, users u"):
             self.assertTrue(aplib.readonly_sql_errors(sql, POLICY["live"]), sql)
 
     def test_unknown_query_is_refused(self):

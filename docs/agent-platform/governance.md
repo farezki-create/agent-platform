@@ -7,7 +7,7 @@
 | Agents de revue (Tier 4 et 5) | lire, rechercher, lancer des commandes d'analyse en lecture seule, produire un rapport JSON | écrire, corriger, committer, pousser, déployer, accéder au réseau ou à la production, désactiver un contrôle |
 | Agent principal (`/review`) | orchestrer, enregistrer les rapports **tels quels**, lancer les scripts déterministes | modifier le code analysé, éditer un rapport, changer un verdict |
 | Agents de développement | implémenter des corrections (hors workflow de revue) | approuver leurs propres exceptions |
-| Scripts déterministes | router, valider, décider du verdict | — (pas de LLM, pas de réseau) |
+| Scripts déterministes | router, valider, décider du verdict | — (pas de LLM ; pas de réseau, sauf `run-deps-audit.py` et `live-evidence.py --probe`, lancés par l'agent principal seulement) |
 | Humains | approuver les exceptions, modifier les politiques, configurer secrets et protections de branche | — |
 
 **Exception unique, `/audit live`** : après confirmation de la cible par
@@ -16,7 +16,10 @@ service avec les seules opérations de `policies/audit-policy.yaml#live`. Aucune
 écriture, aucune requête sur les tables métier, aucun secret demandé. Risques qui
 restent : un journal accepté par l'utilisateur peut contenir des données de
 personnes, que le modèle lit avant le nettoyage ; les résultats des connecteurs
-sont recopiés par un modèle. Cette politique vient
+sont recopiés par un modèle. La cible, la lecture seule et l'accord sur les
+journaux sont écrits par ce même agent d'après la réponse de l'utilisateur : le
+script ne peut pas vérifier cette réponse ; le vrai garde-fou est un connecteur
+réglé en lecture seule. Cette politique vient
 toujours de la plateforme : un dépôt audité ne peut pas la remplacer.
 
 ## Matrice de routage

@@ -9,9 +9,10 @@ still written so that the Quality Gate reports them as INVALID (fail closed).
   save-reports.py --dir .agent-reports --input reviewer-output.json
   save-reports.py --dir .agent-reports --validate-only --commit <SHA>
 
-Audit (`--lot N`): a reviewer returns one report per lot of files, written to
-<dir>/<agent>--<N>.json so that the lots of one reviewer do not overwrite
-each other.
+Audit (`--agent A --lot N`, both taken from the name of the lot file, never from
+the answer): exactly one report, of that reviewer and that lot, is written to
+<dir>/<A>--<N>.json. An answer can therefore not replace the report of another
+reviewer, and a valid report is only replaced with `--retry`.
 """
 from __future__ import annotations
 
@@ -37,15 +38,41 @@ def extract_json(text: str):
     return json.loads(text)
 
 
+def lot_refusal(reports: list, agent: str, lot: int, directory: Path, schema: dict, retry: bool) -> str | None:
+    """Why this answer is not the report of `agent` for its lot (None: accepted)."""
+    if len(reports) != 1 or not isinstance(reports[0], dict):
+        return f"exactly one report is expected for a lot, got {len(reports)}"
+    rep = reports[0]
+    if rep.get("agent") != agent:
+        return f"the report says agent {rep.get('agent')!r}, the lot was given to {agent!r}"
+    scope = rep.get("scope")
+    said = scope.get("lot") if isinstance(scope, dict) else None
+    if said and said != f"{agent}#{lot}":
+        return f"the report says lot {said!r}, expected '{agent}#{lot}'"
+    old = directory / f"{agent}--{lot}.json"
+    if old.exists() and not retry:
+        try:
+            valid = not aplib.validate(json.loads(old.read_text(encoding="utf-8")), schema)
+        except ValueError:
+            valid = False
+        if valid:
+            return f"{old.name} is already there and valid (use --retry for a second answer)"
+    return None
+
+
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--dir", type=Path, default=Path(".agent-reports"))
     ap.add_argument("--input", type=Path, help="file to read (default: stdin)")
     ap.add_argument("--commit", help="expected commit SHA (validation)")
     ap.add_argument("--validate-only", action="store_true")
-    ap.add_argument("--lot", type=int, help="audit: lot number of the report (file <agent>--<lot>.json)")
+    ap.add_argument("--agent", help="audit: reviewer the lot was given to")
+    ap.add_argument("--lot", type=int, help="audit: lot number given to that reviewer (file <agent>--<lot>.json)")
+    ap.add_argument("--retry", action="store_true", help="audit: replace a valid report (second answer for the same lot)")
     ap.add_argument("--root", type=Path, default=Path(__file__).resolve().parents[2])
     args = ap.parse_args(argv)
+    if (args.agent is None) != (args.lot is None):
+        ap.error("--agent and --lot go together")
     schema = aplib.load_json(aplib.platform_paths(args.root)["review_schema"])
 
     if not args.validate_only:
@@ -57,14 +84,21 @@ def main(argv=None) -> int:
             return 1
         reports = data["reports"] if isinstance(data, dict) and "reports" in data else data
         reports = reports if isinstance(reports, list) else [reports]
-        args.dir.mkdir(parents=True, exist_ok=True)
+        if args.lot is not None:
+            if why := lot_refusal(reports, args.agent, args.lot, args.dir, schema, args.retry):
+                print(f"refused: {why}", file=sys.stderr)
+                return 1
+        names = [r.get("agent") for r in reports if isinstance(r, dict)]
+        if len(set(map(str, names))) != len(names):
+            print("refused: two reports of the same agent in one answer", file=sys.stderr)
+            return 1
         for rep in reports:
             agent = rep.get("agent") if isinstance(rep, dict) else None
             if not isinstance(agent, str) or not AGENT_RX.match(agent) or agent in RESERVED:
                 print(f"refused report with invalid agent name: {agent!r}", file=sys.stderr)
                 return 1
             name = f"{agent}--{args.lot}.json" if args.lot is not None else f"{agent}.json"
-            (args.dir / name).write_text(aplib.dump_json(rep), encoding="utf-8")
+            aplib.write_output(args.dir / name, aplib.dump_json(rep))
             print(f"saved {args.dir / name}")
 
     rc = 0

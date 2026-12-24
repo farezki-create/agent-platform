@@ -16,7 +16,7 @@ or in `excluded`.
 With --out, each lot is also written to <out dir>/lots/<agent>--<n>.json: this
 is the file handed to the reviewer of that lot.
 
-  map-app.py --out .agent-reports/audit/app-map.json [--live]
+  map-app.py --new-audit --out .agent-reports/audit/app-map.json [--live]
 """
 from __future__ import annotations
 
@@ -24,14 +24,14 @@ import argparse
 import datetime as dt
 import json
 import re
+import shutil
 import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import aplib  # noqa: E402
 
-KINDS = ["code", "test", "config", "database", "infra", "docs", "other"]
-EXHAUSTIVE_NOTE = "exhaustive"
+KINDS = ["code", "test", "config", "database", "infra", "prompt", "docs", "other"]
 
 ASSET_EXT = {".png", ".jpg", ".jpeg", ".gif", ".webp", ".avif", ".ico", ".svg", ".bmp", ".tiff",
              ".woff", ".woff2", ".ttf", ".otf", ".eot", ".mp3", ".mp4", ".wav", ".ogg", ".webm", ".mov",
@@ -51,6 +51,9 @@ INFRA_GLOBS = ["**/Dockerfile", "**/Dockerfile.*", "**/*.dockerfile", "**/docker
                "fly.toml", "vercel.json", "netlify.toml", "render.yaml", "supabase/config.toml",
                "infra/**", "infrastructure/**", "deploy/**", "deployment/**"]
 DB_GLOBS = ["**/migrations/**", "**/migration/**", "**/schema.prisma", "supabase/seed.sql"]
+# Instructions for a model stored in text files: read as source, not as documentation.
+PROMPT_EXT = {".prompt", ".jinja2", ".j2"}
+PROMPT_GLOBS = ["**/prompts/**", "**/prompt/**", "**/*prompt*"]
 DOC_GLOBS = ["docs/**", "**/docs/**", "LICENSE*", "CHANGELOG*", "**/CHANGELOG*"]
 
 SERVICES = {
@@ -127,6 +130,8 @@ def classify(path: str) -> str:
         return "infra"
     if name.startswith("requirements") and ext == ".txt":
         return "config"
+    if ext not in CODE_EXT | CONFIG_EXT and (ext in PROMPT_EXT or aplib.match_any(path, PROMPT_GLOBS)):
+        return "prompt"
     if ext in DOC_EXT:
         return "docs"
     if ext in CODE_EXT:  # before the documentation folders: code stays code wherever it is
@@ -159,7 +164,7 @@ def list_files(root: Path) -> list[str]:
 
 
 _COMMENT = re.compile(r"^\s*(//|#|/\*|\*|<!--|--|;|\"\"\"|''\'|\{/\*)")
-_SOURCE_KINDS = ("code", "test", "config", "database", "infra")
+_SOURCE_KINDS = ("code", "test", "config", "database", "infra", "prompt")
 
 
 def is_generated(text: str, markers: list[str]) -> bool:
@@ -258,7 +263,8 @@ def dependency_names(files: list[dict]) -> set[str]:
             except json.JSONDecodeError:
                 continue
             for key in ("dependencies", "devDependencies", "peerDependencies"):
-                names |= set((pkg.get(key) or {}).keys())
+                section = pkg.get(key) if isinstance(pkg, dict) else None
+                names |= set(section) if isinstance(section, dict) else set()
         elif base.startswith("requirements") and base.endswith(".txt"):
             for line in f["text"].splitlines():
                 m = re.match(r"\s*([A-Za-z0-9_.-]+)", line)
@@ -297,6 +303,10 @@ def build_lots(agent: str, selected: list[tuple[int, dict]], lots_policy: dict,
     return lots, sorted(dropped)
 
 
+class UnknownAgent(ValueError):
+    """A reviewer of the audit policy does not exist: never audit without it."""
+
+
 def route(files: list[dict], policy: dict, review_policy: dict, known_agents: set[str],
           live: bool) -> dict:
     routing = policy["routing"]
@@ -308,13 +318,11 @@ def route(files: list[dict], policy: dict, review_policy: dict, known_agents: se
 
     def add(agent: str, cfg: dict, conditional: bool) -> None:
         if agent not in known_agents:
-            notes.append(f"audit policy names unknown agent '{agent}': ignored")
-            return
+            raise UnknownAgent(agent)
         if cfg.get("from_review_policy"):
             base = review_policy["routing"].get("conditional", {}).get(agent)
             if base is None:
-                notes.append(f"review policy has no routing rule for '{agent}': ignored")
-                return
+                raise UnknownAgent(f"{agent} (no routing rule in the review policy)")
             files_rule = Rule(base, cfg.get("kinds"))
             signal_rule = files_rule
         else:
@@ -344,8 +352,7 @@ def route(files: list[dict], policy: dict, review_policy: dict, known_agents: se
     if live:
         for agent in routing.get("live", []):
             if agent not in known_agents:
-                notes.append(f"audit policy names unknown agent '{agent}': ignored")
-                continue
+                raise UnknownAgent(agent)
             signals[agent] = {"required": True, "files_matching": 0, "examples": []}
             required.append(agent)
             lots.append({"id": f"{agent}#1", "agent": agent, "index": 1, "files": [], "bytes": 0,
@@ -358,7 +365,8 @@ def route(files: list[dict], policy: dict, review_policy: dict, known_agents: se
 # Inventory
 # --------------------------------------------------------------------------- #
 def _ident(name: str) -> str:
-    name = name.replace('"', "")
+    """Qualified name as PostgreSQL stores it: an unquoted identifier is folded to lower case."""
+    name = ".".join(p.strip('"') if p.startswith('"') else p.lower() for p in name.split("."))
     return name if "." in name else f"public.{name}"
 
 
@@ -392,8 +400,14 @@ def _file_api(path: str) -> str | None:
     return None
 
 
+# Rollback part of a migration written in the same file (dbmate, goose, sql-migrate): not applied.
+RX_DOWN = re.compile(r"^[ \t]*--[ \t]*(?:migrate:down|\+\w+[ \t]+down)\b.*?(?=^[ \t]*--[ \t]*(?:migrate:up|\+\w+[ \t]+up)\b|\Z)",
+                     re.I | re.M | re.S)
+
+
 def sql_events(text: str) -> list[tuple[int, str, str, str]]:
     """(position, event, table, policy name) of a SQL file, in the order of the statements."""
+    text = RX_DOWN.sub(lambda m: " " * len(m.group(0)), text)
     text = re.sub(r"--[^\n]*|/\*.*?\*/", lambda m: " " * len(m.group(0)), text, flags=re.S)
     ev = [(m.start(), "create", _ident(m.group(1)), "") for m in RX_TABLE.finditer(text)]
     ev += [(m.start(), "drop", _ident(t.strip()), "") for m in RX_DROP_TABLE.finditer(text) for t in m.group(1).split(",")]
@@ -447,7 +461,7 @@ def inventory(files: list[dict], excluded: list[dict], deps: set[str]) -> dict:
             if "/migrations/" in path or "/migration/" in path:
                 migrations += 1
             # files are sorted by path (the order of migrations): the last event wins
-            for _, event, table, policy in sql_events(text):
+            for _, event, table, policy in [] if path.endswith((".down.sql", "/down.sql")) else sql_events(text):
                 if event == "create":
                     created.setdefault(table, path)
                 elif event == "drop":
@@ -505,7 +519,7 @@ def inventory(files: list[dict], excluded: list[dict], deps: set[str]) -> dict:
 
 # --------------------------------------------------------------------------- #
 def build(root: Path, live: bool = False, commit: str | None = None) -> dict:
-    paths = aplib.platform_paths(root)
+    paths = aplib.audit_paths(root)
     policy = aplib.load_yaml(paths["audit_policy"])
     review_policy = aplib.load_review_policy(paths)
     known = {a["id"] for a in aplib.agents_for(aplib.load_yaml(paths["agents_registry"]), "audit")}
@@ -548,13 +562,29 @@ def build(root: Path, live: bool = False, commit: str | None = None) -> dict:
     }
 
 
-def write_lots(result: dict, directory: Path) -> None:
-    directory.mkdir(parents=True, exist_ok=True)
+# What one audit leaves and the next one must not read. The history stays.
+STALE = ["reports", "live", "lots", "app-map.json", "duplicates.json", "envelope.json"]
+
+
+def reset(directory: Path, root: Path) -> None:
+    """Remove the inputs of the previous audit, without following a link of the repository."""
+    full = aplib.check_output_path(directory, root)
+    if ".agent-reports" not in full.parts:
+        raise SystemExit(f"refused: {full} is not inside .agent-reports, nothing is deleted there")
+    for path in sorted(full.iterdir()) if full.is_dir() else []:
+        if path.is_symlink() and path.name in (*STALE, "history"):
+            path.unlink()  # none is ever created here: it comes from the repository
+        elif path.name in STALE:
+            shutil.rmtree(path) if path.is_dir() else path.unlink()
+
+
+def write_lots(result: dict, directory: Path, root: Path) -> None:
+    aplib.check_output_path(directory, root).mkdir(parents=True, exist_ok=True)
     for old in directory.glob("*--*.json"):
         old.unlink()
     for lot in result["lots"]:
-        (directory / f"{lot['agent']}--{lot['index']}.json").write_text(
-            aplib.dump_json({**lot, "commit_sha": result["commit_sha"]}), encoding="utf-8")
+        aplib.write_output(directory / f"{lot['agent']}--{lot['index']}.json",
+                           aplib.dump_json({**lot, "commit_sha": result["commit_sha"]}), root)
 
 
 def to_markdown(m: dict) -> str:
@@ -584,6 +614,8 @@ def main(argv=None) -> int:
     ap.add_argument("--live", action="store_true", help="also require the production reviewer (/audit live)")
     ap.add_argument("--commit", help="commit SHA to record (default: HEAD)")
     ap.add_argument("--out", type=Path, help="write JSON here instead of stdout")
+    ap.add_argument("--new-audit", action="store_true",
+                    help="with --out: first remove the reports, evidence and lots of the previous audit (its history stays)")
     ap.add_argument("--markdown", action="store_true", help="print a summary instead of the JSON")
     args = ap.parse_args(argv)
     root = (args.root or Path.cwd()).resolve()
@@ -592,16 +624,23 @@ def main(argv=None) -> int:
     except RuntimeError:
         print("map-app: not a git repository (the audit reads the files tracked by git)", file=sys.stderr)
         return 3
-    result = build(root, live=args.live, commit=args.commit)
+    if args.new_audit:
+        if not args.out:
+            ap.error("--new-audit needs --out")
+        reset(args.out.parent, root)
+    try:
+        result = build(root, live=args.live, commit=args.commit)
+    except UnknownAgent as exc:
+        print(f"map-app: the audit policy names an unknown reviewer: {exc}", file=sys.stderr)
+        return 3
     result["started_at"] = dt.datetime.now(dt.timezone.utc).strftime("%Y-%m-%dT%H%M%SZ")  # identifies this audit
     if not result["commit_sha"]:
         print("map-app: the repository has no commit yet", file=sys.stderr)
         return 3
     text = aplib.dump_json(result)
     if args.out:
-        args.out.parent.mkdir(parents=True, exist_ok=True)
-        args.out.write_text(text, encoding="utf-8")
-        write_lots(result, args.out.parent / "lots")
+        aplib.write_output(args.out, text, root)
+        write_lots(result, args.out.parent / "lots", root)
         sys.stderr.write(to_markdown(result))
     else:
         sys.stdout.write(to_markdown(result) if args.markdown else text)

@@ -61,6 +61,7 @@
           "score": {"type": ["integer", "null"], "minimum": 0, "maximum": 100},
           "grade": {"type": ["string", "null"], "enum": ["A", "B", "C", "D", "E", null]},
           "penalty": {"type": ["number", "null"], "minimum": 0},
+          "coverage_pct": {"type": ["number", "null"], "minimum": 0, "maximum": 100, "description": "Files declared read by the lead reviewer; null when it had none to read."},
           "counts": {"$ref": "#/$defs/counts"}
         }
       }
@@ -87,7 +88,7 @@
       "items": {
         "type": "object",
         "additionalProperties": false,
-        "required": ["rank", "fingerprint", "domain", "severity", "category", "title", "file", "line", "finding_type", "confidence", "effort", "bucket", "evidence", "impact", "recommendation", "sources", "also", "excepted"],
+        "required": ["rank", "fingerprint", "domain", "severity", "category", "title", "file", "line", "finding_type", "confidence", "effort", "bucket", "evidence", "impact", "recommendation", "sources", "also", "merged", "excepted"],
         "properties": {
           "rank": {"type": "integer", "minimum": 1},
           "fingerprint": {"type": "string"},
@@ -106,6 +107,17 @@
           "recommendation": {"type": "string"},
           "sources": {"type": "array", "items": {"type": "string"}, "minItems": 1},
           "also": {"type": "array", "items": {"type": "string"}, "description": "Titles of the merged duplicates."},
+          "merged": {
+            "type": "array", "description": "Full text of the merged duplicates.",
+            "items": {
+              "type": "object", "additionalProperties": false,
+              "required": ["title", "severity", "category", "evidence", "impact", "recommendation"],
+              "properties": {
+                "title": {"type": "string"}, "severity": {"type": "string"}, "category": {"type": "string"},
+                "evidence": {"type": "string"}, "impact": {"type": "string"}, "recommendation": {"type": "string"}
+              }
+            }
+          },
           "excepted": {"type": "boolean"}
         }
       }

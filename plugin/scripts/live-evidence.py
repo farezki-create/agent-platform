@@ -64,7 +64,7 @@ def operations(policy: dict, sources: list[str] | None = None) -> list[dict]:
                         "what": op["what"], "logs": bool(op.get("logs"))})
         for q in cfg.get("sql", []):
             out.append({"id": q["id"], "source": source, "kind": "sql", "what": q["what"], "sql": q["sql"],
-                        "finding": q.get("finding")})
+                        "logs": bool(q.get("logs")), "finding": q.get("finding"), "limits": q.get("limits", [])})
     return out
 
 
@@ -82,15 +82,15 @@ def plan_markdown(policy: dict) -> str:
         for op in cfg.get("operations", []):
             out.append(f"- `{op['id']}`{' (journal)' if op.get('logs') else ''} — {op['what']}")
         for q in cfg.get("sql", []):
-            out += [f"- `{q['id']}` — {q['what']} SQL exact :", "", "  ```sql", f"  {q['sql']}", "  ```"]
+            out += [f"- `{q['id']}`{' (journal)' if q.get('logs') else ''} — {q['what']} SQL exact :", "", "  ```sql", f"  {q['sql']}", "  ```"]
         out.append("")
     out += ["Avant toute collecte : `live/target.json`, après confirmation explicite de l'utilisateur :",
             '`{"confirmed_by_user": true, "sources": ["supabase", ...], "targets": {"supabase": "<projet>",',
-            '"http": "https://..."}, "read_only": {"supabase": true}, "logs_accepted": false}`.', "",
-            "- `read_only` : `true` seulement si le connecteur est réellement en lecture seule et limité au projet",
-            "  confirmé. Sans cela, les sources qui exécutent du SQL ne sont pas collectées.",
-            "- `logs_accepted` : `true` seulement si l'utilisateur accepte que des journaux, lus par le modèle avant",
-            "  tout nettoyage, soient collectés. Jamais par défaut, surtout pour des données de santé.",
+            '"http": "https://..."}, "read_only": {"supabase": true, "vercel": false}, "logs_accepted": false}`.', "",
+            "- `read_only` : par source, `true` seulement si l'utilisateur dit que son connecteur est en lecture seule (ou",
+            "  que ses outils d'écriture sont désactivés) et limité au projet confirmé. Sans cela, la source n'est pas collectée.",
+            "- `logs_accepted` : `true` seulement si l'utilisateur accepte que des journaux et des textes de requêtes, lus par",
+            "  le modèle avant tout nettoyage, soient collectés. Jamais par défaut, surtout pour des données de santé.",
             f"- Une preuve de plus de {live.get('max_age_hours', 24)} h est refusée : la collecte et le contrôle se suivent.", ""]
     return "\n".join(out)
 
@@ -253,6 +253,10 @@ class _Blank(dict):
 _BOOL = {"true": True, "t": True, "false": False, "f": False}
 
 
+def _bool(value):
+    return _BOOL.get(value.lower(), value) if isinstance(value, str) else value
+
+
 def row_findings(op: dict, rows: list, limit: int) -> tuple[list[dict], int, str | None]:
     """(findings, number of matching rows, error). A row without an expected column is an error, not a "no"."""
     tpl = op.get("finding")
@@ -270,7 +274,7 @@ def row_findings(op: dict, rows: list, limit: int) -> tuple[list[dict], int, str
         for key, expected in where.items():
             value = row[key]
             if isinstance(expected, bool):
-                value = _BOOL.get(value.lower(), value) if isinstance(value, str) else value
+                value = _bool(value)
                 if not isinstance(value, bool):
                     return [], 0, f"row {n}: column {key} is not a boolean"
             hit = hit and value == expected
@@ -291,12 +295,29 @@ def row_findings(op: dict, rows: list, limit: int) -> tuple[list[dict], int, str
     return out, matching, None
 
 
-_SQL_VALUES = re.compile(r"/\*.*?(?:\*/|\Z)|--[^\n]*|'(?:[^']|'')*(?:'|\Z)|\$([A-Za-z_]\w*)?\$.*?(?:\$\1\$|\Z)", re.S)
+_SQL_VALUES = re.compile(r'(?P<name>"(?:[^"]|"")*(?:"|\Z))'
+                         r"|(?P<number>(?<![\w$.])\d+(?:\.\d+)?(?:[eE][+-]?\d+)?\b)"
+                         r"|/\*.*?(?:\*/|\Z)|--[^\n]*|\b[eE]'(?:[^'\\]|\\.|'')*(?:'|\Z)"
+                         r"|'(?:[^']|'')*(?:'|\Z)|\$(?P<tag>[A-Za-z_]\w*)?\$.*?(?:\$(?P=tag)\$|\Z)", re.S)
 
 
 def without_values(sql: str) -> str:
     """SQL text without comments nor literals: pg_stat_statements keeps the first in full, sometimes the second."""
-    return _SQL_VALUES.sub(lambda m: " " if m.group(0).startswith(("/*", "--")) else "'?'", sql)
+    def repl(m: re.Match) -> str:
+        if m.group("name"):
+            return m.group(0)
+        return "?" if m.group("number") else " " if m.group(0).startswith(("/*", "--")) else "'?'"
+    return _SQL_VALUES.sub(repl, sql)
+
+
+# In a policy, `token = column` compares names: only a quoted value may be a secret.
+_POLICY_COLUMNS = ("qual", "with_check")
+_POLICY_SECRET = re.compile(r"((?:password|passwd|secret|token|api_?key)\w{0,60}[\w\s():\"]{0,40}=\s{0,5}\(?)'(?:[^']|'')*'", re.I)
+
+
+def clean_policy(sql: str, patterns: list, redactions: dict) -> str:
+    out = aplib.scrub(sql, [p for p in patterns if p[0] != "assigned-secret"], redactions)
+    return _POLICY_SECRET.sub(r"\1'<secret>'", out)
 
 
 def _read_json(path: Path, max_bytes: int):
@@ -351,8 +372,7 @@ def validate(audit_dir: Path, policy: dict, security_policy: dict, commit: str |
     redactions: dict[str, int] = {}
     max_bytes = int(live.get("max_evidence_bytes", 500_000))
     limit = int(live.get("max_findings_per_query", 50))
-    if live_dir.is_symlink():
-        raise ValueError(f"{live_dir} is a symbolic link: refused")
+    aplib.check_output_path(live_dir)
     keep: dict[str, object] = {}  # file name -> cleaned content; everything else is deleted
 
     def clean(value):
@@ -367,6 +387,8 @@ def validate(audit_dir: Path, policy: dict, security_policy: dict, commit: str |
         if not target["sources"]:
             incomplete.append("target.json names no known source")
     sources = target["sources"]
+    for s in sources:
+        limitations += live["sources"][s].get("limitations", [])
     checks.append({"name": "live-target-confirmed", "status": "FAILED" if "target.json" not in keep else "PASSED",
                    "mandatory": True, "details": ", ".join(sources) or "no source"})
     skipped, _ = _read_json(live_dir / "skipped.json", max_bytes)
@@ -405,7 +427,13 @@ def validate(audit_dir: Path, policy: dict, security_policy: dict, commit: str |
             for row in data["rows"]:
                 if isinstance(row, dict) and isinstance(row.get("query"), str):
                     row["query"] = without_values(row["query"])
+        raw_rows = data.get("rows")
         data = clean(data)
+        if op["kind"] == "sql" and isinstance(raw_rows, list):
+            for raw, row in zip(raw_rows, data["rows"]):
+                for col in _POLICY_COLUMNS:
+                    if isinstance(raw, dict) and isinstance(raw.get(col), str):
+                        row[col] = clean_policy(raw[col], patterns, redactions)
         if op["kind"] == "sql":
             rows = data.get("rows")
             if not isinstance(rows, list):
@@ -416,6 +444,9 @@ def validate(audit_dir: Path, policy: dict, security_policy: dict, commit: str |
                 fail(error)
                 continue
             details = f"{len(rows)} row(s), {matching} finding(s)"
+            for lim in op["limits"]:
+                if any(all(_bool(r.get(k)) == v for k, v in lim["when"].items()) for r in rows):
+                    limitations.append(f"{op['id']} : {lim['text']}")
             if matching > len(new):
                 limitations.append(f"{op['id']} : {matching} constats, seuls les {len(new)} premiers sont détaillés "
                                    f"({matching - len(new)} autres dans la preuve).")
@@ -439,7 +470,7 @@ def validate(audit_dir: Path, policy: dict, security_policy: dict, commit: str |
     removed = []
     for path in sorted(live_dir.iterdir()) if live_dir.is_dir() else []:
         if path.name in keep:
-            path.write_text(aplib.dump_json(keep[path.name]), encoding="utf-8")
+            aplib.write_output(path, aplib.dump_json(keep[path.name]))
         elif path.is_dir() and not path.is_symlink():
             shutil.rmtree(path)
             removed.append(path.name)
@@ -517,8 +548,7 @@ def main(argv=None) -> int:
             print(str(exc), file=sys.stderr)
             return 3
         out = args.dir / "live" / "http-probe.json"
-        out.parent.mkdir(parents=True, exist_ok=True)
-        out.write_text(aplib.dump_json(ev), encoding="utf-8")
+        aplib.write_output(out, aplib.dump_json(ev))
         print(f"saved {out}" + (f" (error: {ev['result']['error']})" if "error" in ev["result"] else ""))
         return 0
     if args.validate:
@@ -526,8 +556,7 @@ def main(argv=None) -> int:
         report = validate(args.dir, policy, security_policy, commit)
         text = aplib.dump_json(report)
         if args.out:
-            args.out.parent.mkdir(parents=True, exist_ok=True)
-            args.out.write_text(text, encoding="utf-8")
+            aplib.write_output(args.out, text)
             print(f"live evidence: {report['status']} — {report['summary']}", file=sys.stderr)
         else:
             sys.stdout.write(text)

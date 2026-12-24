@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 import re
 import subprocess
 import sys
@@ -95,6 +96,63 @@ def platform_paths(root: Path) -> dict[str, Path]:
         "default_security_policy": PLATFORM_DIR / "policies" / "security-policy.yaml",
         "skills_dir": root / ".agents" / "skills",
     }
+
+
+def audit_paths(root: Path) -> dict[str, Path]:
+    """Paths of an audit: everything that decides what is reviewed comes from the platform.
+
+    The audited repository is the subject of the audit, so its own copy of
+    agent-platform/ can neither remove a reviewer nor allow-list its secrets.
+    Only `exceptions` may still point to the repository: audit-report.py
+    applies such a file at the explicit request of the user.
+    """
+    return {**platform_paths(root),
+            "agents_registry": PLATFORM_DIR / "registry" / "agents.yaml",
+            "skills_registry": PLATFORM_DIR / "registry" / "skills.yaml",
+            "review_policy": PLATFORM_DIR / "policies" / "review-policy.yaml",
+            "security_policy": PLATFORM_DIR / "policies" / "security-policy.yaml"}
+
+
+# --------------------------------------------------------------------------- #
+# Output files: the analysed repository may have committed symbolic links
+# --------------------------------------------------------------------------- #
+def check_output_path(path: Path, root: Path | None = None) -> Path:
+    """Absolute `path`; stops when a symbolic link of the repository would lead the write elsewhere."""
+    full = Path(os.path.abspath(path))
+    if root is None:
+        top = git(Path.cwd(), "rev-parse", "--show-toplevel", check=False).strip()
+        root = Path(top) if top else None
+    chain = [*reversed(full.parents), full]
+    # links above the repository belong to the machine; below its root, to the repository
+    start = next((i + 1 for i, p in enumerate(chain) if root is not None and p.resolve() == root.resolve()), len(chain) - 1)
+    for p in chain[start:]:
+        if p.is_symlink():
+            raise SystemExit(f"refused: {p} is a symbolic link")
+    return full
+
+
+def write_output(path: Path, text: str, root: Path | None = None) -> None:
+    """Write a report without ever following a link of the repository."""
+    full = check_output_path(path, root)
+    full.parent.mkdir(parents=True, exist_ok=True)
+    tmp = full.with_name(f".{full.name}.{os.getpid()}.tmp")
+    tmp.unlink(missing_ok=True)
+    with open(tmp, "x", encoding="utf-8") as fh:
+        fh.write(text)
+    os.replace(tmp, full)
+
+
+ENV_KEPT = re.compile(
+    r"^(PATH|HOME|USER|LOGNAME|SHELL|TERM|TZ|TMPDIR|TEMP|TMP|LANG|LC_\w+|SYSTEMROOT|PATHEXT|VIRTUAL_ENV|JAVA_HOME"
+    r"|GOPATH|GOROOT|GOCACHE|CARGO_HOME|RUSTUP_HOME|DENO_DIR|BUN_INSTALL|PNPM_HOME|COREPACK_HOME|NVM_\w+|NODE_\w+"
+    r"|PLAYWRIGHT_\w+|(?:https?|no|all)_proxy|SSL_CERT_\w+|REQUESTS_CA_BUNDLE)$", re.I)
+ENV_SECRET = re.compile(r"(TOKEN|SECRET|PASSW|API_?KEY|CREDENTIAL|_AUTH)", re.I)
+
+
+def reduced_env(extra: Iterable[str] = ()) -> dict[str, str]:
+    """Environment without the keys and tokens of the session, for tools that read an audited repository."""
+    env = {k: v for k, v in os.environ.items() if k in extra or (ENV_KEPT.match(k) and not ENV_SECRET.search(k))}
+    return {**env, "CI": "1", "FORCE_COLOR": "0", "NO_COLOR": "1"}
 
 
 # Hard floor: no policy file, whoever wrote it, can go below this.
@@ -530,6 +588,10 @@ def readonly_sql_errors(sql: str, live_policy: dict) -> list[str]:
             in_from.pop()
         elif tok in _SQL_END_FROM:
             in_from[-1] = False
+            if i and tokens[i - 1] == "as":
+                errors.append(f"'{tok}' is not allowed as an alias")
+        elif tok.endswith(".") and (tok == "." or nxt != "*"):
+            errors.append("a dot must be written without space (so that the whole name is checked)")
         elif tok == "," and in_from[-1]:
             errors.append("comma joins are not allowed (use JOIN so that every relation is checked)")
         if tok in ("from", "join"):
@@ -554,16 +616,16 @@ TEST_GLOBS = ["**/*.test.*", "**/*.spec.*", "**/__tests__/**", "tests/**", "**/t
 # Best effort: known formats only. A name or a free text about a person is not
 # recognised, which is why logs must be avoided when they may hold such data.
 _SCRUBBERS = [
-    ("jwt", re.compile(r"\beyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]+"), "<jwt>"),
+    ("jwt", re.compile(r"(?<![A-Za-z0-9_-])eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]+"), "<jwt>"),
     ("bearer", re.compile(r"(?i)\bbearer\s+[A-Za-z0-9._~+/=-]{16,}"), "Bearer <token>"),
-    ("url-password", re.compile(r"(\b[a-z][a-z0-9+.-]*://[^\s:/@]*):[^\s@/]+@", re.I), r"\1:<secret>@"),
+    ("url-password", re.compile(r"(://[^\s:/@]{0,200}):[^\s@/]{1,500}@"), r"\1:<secret>@"),
     ("assigned-secret", re.compile(
-        r"(?i)([\w-]*(?:password|passwd|secret|token|api[_-]?key)[\w-]*[\"']?\s*[=:]\s*)[\"']?(?!<)[^\s\"',;<>]{6,}[\"']?"),
+        r"(?i)((?:password|passwd|secret|token|api[_-]?key)[\w-]{0,60}[\"']?\s{0,20}[=:]\s{0,20})[\"']?(?!<)[^\s\"',;<>]{6,}[\"']?"),
      r"\1<secret>"),
-    ("row-values", re.compile(r"(?i)(Key \([^)]*\)=\().*?\)(?=\s|$|[.,;])"), r"\1<redacted>)"),
+    ("row-values", re.compile(r"(?i)(Key \([^)\n]{0,500}\)=\().{0,2000}?\)(?=\s|$|[.,;])"), r"\1<redacted>)"),
     ("row-values", re.compile(r"(?i)(Failing row contains \().*"), r"\1<redacted>)"),
-    ("row-values", re.compile(r"(?i)(invalid input (?:syntax|value) for [^:\n]+: )\"[^\"]*\""), r"\1<redacted>"),
-    ("email", re.compile(r"\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b"), "<email>"),
+    ("row-values", re.compile(r"(?i)(invalid input (?:syntax|value) for [^:\n]{1,200}: )\"[^\"]*\""), r"\1<redacted>"),
+    ("email", re.compile(r"[A-Za-z0-9._%+-]{1,64}@[A-Za-z0-9.-]{1,253}\.[A-Za-z]{2,}\b"), "<email>"),
     ("ip", re.compile(r"\b(?:(?:25[0-5]|2[0-4]\d|1?\d?\d)\.){3}(?:25[0-5]|2[0-4]\d|1?\d?\d)\b"), "<ip>"),
     ("ip", re.compile(r"(?i)(?<![\w:])(?:(?:[0-9a-f]{1,4}:){7}[0-9a-f]{1,4}"
                       r"|(?:[0-9a-f]{1,4}:){1,6}(?::[0-9a-f]{1,4}){1,6})(?![\w:])"), "<ip>"),

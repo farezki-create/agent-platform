@@ -33,9 +33,10 @@ Interprétation de preuves en lecture seule relevées sur une application en ser
 1. Lire `live-evidence.json` : retenir les opérations `SKIPPED` et `ERROR` pour `limitations`, et les constats déjà établis : ne les répéter que pour en corriger la gravité ou en donner la cause, en citant leur identifiant (`LIVE-001`…).
 2. Schéma : comparer tables, politiques RLS et fonctions `security definer` (`sql-rls-policies`, `sql-security-definer-functions`, `supabase-migrations`) avec les migrations du dépôt. Objet en base absent des migrations → HIGH s'il porte des données ou une protection, MEDIUM sinon.
 3. Politiques : politique ouverte (`true`) sur une table métier → CRITICAL en modification ou suppression, HIGH en lecture, MEDIUM en insertion seule, sauf table publique par conception (le dire). Les politiques permissives s'additionnent (OU), les restrictives s'y ajoutent (ET) ; une politique réservée à `service_role` n'ouvre rien ; sans droit du rôle sur la table (`sql-api-role-grants`), la politique est sans effet.
+   Vues, vues matérialisées et tables externes (`sql-views-without-rls`) : vérifier dans le code ce qu'elles exposent.
 4. Droits : droits d'écriture du rôle anonyme sur des tables sans RLS → CRITICAL.
 5. Requêtes lentes (`sql-slow-statements`) : relier à la requête du code quand elle est reconnaissable ; proposer index ou réécriture → MEDIUM, HIGH si elle domine le temps total.
-6. Index : clé étrangère sans index sur une grande table → MEDIUM ; index jamais utilisé → LOW (vérifier l'ancienneté des statistiques avant de conclure).
+6. Index : clé étrangère sans index sur une grande table → MEDIUM ; index jamais utilisé → LOW (POTENTIAL si `stats_reset` est nul ou date de moins de 30 jours).
 7. Erreurs de production : regrouper par cause, estimer la fréquence, retrouver l'emplacement dans le code. Erreur récurrente sur un parcours principal → HIGH.
 8. Déploiements : dernier déploiement de production en échec ou différent du commit audité → HIGH ; à signaler dans `summary`, car l'audit du code ne décrit alors pas la version en service.
 9. Fonctions déployées absentes du dépôt, ou l'inverse → MEDIUM ; HIGH POTENTIAL si la fonction est active sans vérification du JWT.

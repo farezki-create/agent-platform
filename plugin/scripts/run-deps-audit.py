@@ -136,7 +136,7 @@ def main(argv=None) -> int:
     rep = {
         "schema_version": "1.0", "agent": "deps-audit", "tier": 0,
         "commit_sha": args.commit or aplib.head_sha(root) or "0000000",
-        "status": "INCOMPLETE" if status == "ERROR" else "FAIL" if any(f["blocking"] for f in findings) else "PASS",
+        "status": "INCOMPLETE" if status == "ERROR" or (status == "SKIPPED" and limitations) else "FAIL" if any(f["blocking"] for f in findings) else "PASS",
         "summary": f"npm audit {status}: {len(findings)} finding(s). {details}"[:500],
         "scope": {"mode": "audit"},
         "findings": findings,
@@ -146,8 +146,7 @@ def main(argv=None) -> int:
     }
     text = aplib.dump_json(rep)
     if args.out:
-        args.out.parent.mkdir(parents=True, exist_ok=True)
-        args.out.write_text(text, encoding="utf-8")
+        aplib.write_output(args.out, text, root)
         print(f"dependencies: {rep['summary']}", file=sys.stderr)
     else:
         sys.stdout.write(text)
