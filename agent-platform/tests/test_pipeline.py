@@ -11,7 +11,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from helpers import aplib, SCRIPTS, TempRepo, run
+from helpers import SRC, aplib, SCRIPTS, TempRepo, run
 
 FAKE_CLAUDE = r'''#!/usr/bin/env python3
 import json, os, re, sys
@@ -141,6 +141,41 @@ class Pipeline(unittest.TestCase):
         self.repo.write(".gitattributes", "*.attr -diff\n")
         self.repo.commit("keys")
         self.assertEqual({f["file"] for f in self.scan()["findings"]}, set(files))
+
+    POLICY = "agent-platform/policies/security-policy.yaml"
+
+    def test_a_change_cannot_leave_its_own_files_out(self):
+        text = (self.repo.path / self.POLICY).read_text()
+        weak = text.replace("secret_scan_allowlist_paths:", "secret_scan_allowlist_paths:\n  - '**'").replace("AKIA", "NOPE")
+        self.assertNotEqual(weak, text)
+        self.repo.write(self.POLICY, weak)
+        self.repo.write("src/k.ts", "k = " + "AKIA" + "Q" * 16 + "\n")
+        self.repo.write("a.lock", "k = " + "AKIA" + "Q" * 16 + "\n")
+        self.repo.commit("hide")
+        rep = self.scan()
+        self.assertEqual([f["file"] for f in rep["findings"]], ["src/k.ts"])
+        self.assertIn("1 path(s) that this change adds", " ".join(rep["limitations"]))
+        self.assertIn('"a.lock"', " ".join(rep["limitations"]))
+        self.repo.write("src/k2.ts", "k = " + "AKIA" + "Q" * 16 + "\n")  # merged: the list applies
+        self.repo.commit("after")
+        self.assertEqual(self.scan()["findings"], [])
+
+    def test_a_policy_added_to_a_repository_without_the_platform_is_ignored(self):
+        bare = TempRepo(with_platform=False)
+        try:
+            bare.write(self.POLICY, "secret_scan_allowlist_paths: ['**']\nsecret_patterns: []\n")
+            bare.write("src/k.ts", "k = " + "AKIA" + "Q" * 16 + "\n")
+            bare.commit("hide")
+            p = run([sys.executable, str(SCRIPTS / "run-static-analysis.py"), "--root", str(bare.path), "--base", "HEAD~1", "--head", "HEAD", "--no-external"])
+            self.assertEqual([f["file"] for f in json.loads(p.stdout)["findings"]], ["src/k.ts"], p.stderr)
+        finally:
+            bare.close()
+
+    def test_many_long_names_leave_a_valid_report(self):
+        for n in range(30):
+            self.repo.write(f"img/{'é' * 60}/{'x' * 100}{n}.png", "\0")
+        self.repo.commit("images")
+        self.assertEqual(aplib.validate(self.scan(), aplib.load_json(SRC / "agent-platform/schemas/review-result.schema.json")), [])
 
     def test_a_binary_file_is_named(self):
         (self.repo.path / "logo.bin").write_bytes(b"\0\1\2")

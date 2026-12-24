@@ -125,6 +125,9 @@ def main(argv=None) -> int:
         if len(set(map(str, names))) != len(names):
             print("refused: two reports of the same agent in one answer", file=sys.stderr)
             return 1
+        if written := sorted(set(map(str, names)) & set(aplib.SCRIPT_REPORTS)):
+            print(f"refused: {', '.join(written)}: written by a script of the platform, not by a reviewer", file=sys.stderr)
+            return 1
         for rep in reports:
             hidden = hide_secrets(rep)
             agent = rep.get("agent") if isinstance(rep, dict) else None
