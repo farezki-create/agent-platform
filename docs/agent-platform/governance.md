@@ -177,8 +177,9 @@ dépôt est **fusionnée** avec la politique par défaut, et un plancher codé e
 Recherche de secrets sur une modification : les chemins exclus (`secret_scan_allowlist_paths`)
 sont ceux de la base, plus ceux du plugin. Une PR ne peut donc pas exclure ses propres
 fichiers : un chemin qu'elle ajoute compte après la fusion. Seule exception, la PR qui
-installe la plateforme. Le rapport `static-analysis.json` nomme les fichiers écartés.
-Le contrôle `secret-scan` n'est réussi que si le script le dit : un relecteur ne peut ni le
+installe la plateforme. Le rapport `static-analysis.json` donne le nombre de
+fichiers écartés et les dix premiers noms. Un contrôle obligatoire (`mandatory_checks`)
+n'est réussi que si `run-static-analysis.py` le dit : un relecteur ne peut ni le
 déclarer ni remplacer ce rapport par `save-reports.py`. L'agent principal, lui, peut toujours
 écrire dans `.agent-reports/` : en cas de doute, la CI relance le script.
 

@@ -171,11 +171,49 @@ class Pipeline(unittest.TestCase):
         finally:
             bare.close()
 
+    def test_a_branch_cannot_name_a_reviewer_like_a_script(self):
+        rel = "agent-platform/policies/review-policy.yaml"
+        self.repo.write(rel, "routing:\n  conditional:\n    static-analysis: {paths: ['**']}\n")
+        self.repo.commit("policy")
+        env = dict(os.environ, PATH=f"{self.bin.name}:{os.environ['PATH']}", FAKE_MODE="pass", FAKE_LOG=str(self.log))
+        p = run(["python3", str(SCRIPTS / "run-review.py"), "--root", str(self.repo.path), "--base", "HEAD~1", "--runner", "claude"], cwd=self.repo.path, env=env)
+        self.assertNotEqual(p.returncode, 0)
+        self.assertIn("static-analysis: name of a report", p.stderr)
+        self.assertFalse(self.log.exists() and self.log.read_text(), "no reviewer may start")
+
+    def test_the_change_that_installs_the_platform_says_so(self):
+        platform = self.repo.path / "agent-platform"
+        away = Path(self.bin.name) / "platform"
+        platform.rename(away)
+        self.repo.commit("without")
+        away.rename(platform)
+        self.repo.commit("install")
+        p = run([sys.executable, str(platform / "scripts/run-static-analysis.py"), "--base", "HEAD~1", "--head", "HEAD", "--no-external"], cwd=self.repo.path)
+        self.assertIn("this change installs security-policy.yaml", p.stdout, p.stderr)
+
+    def test_an_unreadable_policy_of_the_base_leaves_nothing_out(self):
+        good = (self.repo.path / self.POLICY).read_text()
+        for bad in ("- a list\n", "a: [\n"):
+            self.repo.write(self.POLICY, bad)
+            self.repo.commit("bad")
+            self.repo.write(self.POLICY, good + "  # x\n" if bad == "a: [\n" else good)
+            self.repo.write("a.lock", "k = " + "AKIA" + "Q" * 16 + f" {bad[0]}\n")
+            self.repo.commit("good")
+            p = run([sys.executable, str(self.repo.path / "agent-platform/scripts/run-static-analysis.py"), "--base", "HEAD~1", "--head", "HEAD",
+                     "--no-external"], cwd=self.repo.path)
+            rep = json.loads(p.stdout)
+            self.assertIn("a.lock", [f["file"] for f in rep["findings"]])
+            self.assertIn("cannot be read", " ".join(rep["limitations"]))
+
     def test_many_long_names_leave_a_valid_report(self):
         for n in range(30):
             self.repo.write(f"img/{'é' * 60}/{'x' * 100}{n}.png", "\0")
         self.repo.commit("images")
-        self.assertEqual(aplib.validate(self.scan(), aplib.load_json(SRC / "agent-platform/schemas/review-result.schema.json")), [])
+        rep = self.scan()
+        self.assertIn("30 file(s)", rep["limitations"][0])
+        self.assertIn("and 20 more", rep["limitations"][0])
+        self.assertIn('0.png"', rep["limitations"][0])
+        self.assertEqual(aplib.validate(rep, aplib.load_json(SRC / "agent-platform/schemas/review-result.schema.json")), [])
 
     def test_a_binary_file_is_named(self):
         (self.repo.path / "logo.bin").write_bytes(b"\0\1\2")

@@ -225,7 +225,14 @@ def merge_review_policy(policy: dict, default: dict | None) -> dict:
     routing["always"] = _union(POLICY_FLOOR["always"], routing.get("always"))
     for key in ("blocking_severities", "blocking_categories", "mandatory_checks"):
         qg[key] = _union(POLICY_FLOOR[key], qg.get(key))
+    refuse_script_names([*routing["always"], *routing.get("conditional", {})])
     return pol
+
+
+def refuse_script_names(agents) -> None:
+    """A reviewer with the name of a script report would write that report in its place."""
+    if taken := sorted(set(map(str, agents)) & {*SCRIPT_REPORTS, "impact", "quality-gate"}):
+        raise SystemExit(f"refused: {', '.join(taken)}: name of a report written by the platform, not of a reviewer")
 
 
 def load_review_policy(paths: dict[str, Path]) -> dict:

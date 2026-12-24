@@ -215,8 +215,8 @@ def evaluate(reports_dir: Path, commit: str, policy: dict, schema: dict,
     statuses: dict[str, list[str]] = {}
     for rep in valid_reports:
         for chk in rep["checks_executed"]:
-            # "PASSED" only counts from the script that runs the check; a failure counts from anyone
-            if chk["status"] != "PASSED" or rep["agent"] == aplib.CHECK_OWNER.get(chk["name"], rep["agent"]):
+            # "PASSED" only counts from the script that runs the check (as in audit-report.py); a failure from anyone
+            if chk["status"] != "PASSED" or rep["agent"] == aplib.CHECK_OWNER.get(chk["name"], "static-analysis"):
                 statuses.setdefault(chk["name"], []).append(chk["status"])
             if chk.get("mandatory") and chk["status"] == "FAILED":
                 add("FAIL", "MANDATORY_CHECK_FAILED", f"{rep['agent']}: mandatory check '{chk['name']}' failed")

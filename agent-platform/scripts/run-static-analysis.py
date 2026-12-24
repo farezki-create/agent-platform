@@ -345,8 +345,10 @@ def main(argv=None) -> int:
     if left_out:
         secret_check["details"] += f"; {len(left_out)} file(s) left out by secret_scan_allowlist_paths"
     for names, why in ((binary, "binary or oversized"), (left_out, "secret_scan_allowlist_paths")):
-        if names:  # cut: a report accepts 2000 characters
-            limitations.append((f"{len(names)} file(s) not scanned for secrets ({why}): " + ", ".join(json.dumps(p[:90]) for p in names[:10]))[:1900])
+        if names:  # a report accepts 2000 characters per line: ten names, and the end of the long ones
+            shown = ", ".join(json.dumps(p if len(p) <= 90 else "..." + p[-90:], ensure_ascii=False) for p in names[:10])
+            more = f" and {len(names) - 10} more" if len(names) > 10 else ""
+            limitations.append(f"{len(names)} file(s) not scanned for secrets ({why}){more}: {shown}"[:1990])
     checks = [secret_check]
     if not args.no_external:
         with tempfile.TemporaryDirectory() as tmp:
