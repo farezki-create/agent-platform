@@ -47,9 +47,7 @@ import aplib  # noqa: E402
 UNKNOWN = "inconnu"
 CONTEXT = {"platform_version": "version de la plateforme", "policy_version": "politique d'audit",
            "harness": "outil", "model": "modèle", "scanners": "analyseurs lancés", "data": "fichiers de données"}
-# Mandatory check -> deterministic report that runs it. A reviewer cannot declare it done.
-CHECK_OWNER = {"secret-scan": "static-analysis"}
-TIER0 = ["static-analysis", "deps-audit", "project-checks", "live-evidence"]
+CHECK_OWNER, TIER0 = aplib.CHECK_OWNER, aplib.SCRIPT_REPORTS
 SCANNERS = {"gitleaks", "semgrep", "trivy", "npm"}  # their absence changes the notes, not the application
 EFFORT_RANK = {"S": 0, "M": 1, "L": 2, None: 3}
 CONFIDENCE_RANK = {"HIGH": 0, "MEDIUM": 1, "LOW": 2}

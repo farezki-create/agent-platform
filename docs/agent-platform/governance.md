@@ -171,13 +171,21 @@ dépôt est **fusionnée** avec la politique par défaut, et un plancher codé e
 | `blocking_severities`, `blocking_categories`, `mandatory_checks` | union ; toujours ⊇ CRITICAL/HIGH, `secrets`, `secret-scan` |
 | `potential_findings_block` | vrai si l'une des deux le demande |
 | `precedence`, `exit_codes` | ceux de la plateforme |
-| `security-policy.yaml` | motifs de secrets et chemins exclus : union ; commandes des outils externes : **toujours** celles de la plateforme |
+| `security-policy.yaml` | motifs de secrets : union ; chemins exclus : voir ci-dessous ; commandes des outils externes : **toujours** celles de la plateforme |
 | `permissions-policy.yaml`, schémas | toujours ceux de la plateforme |
 
-Limite connue : en CI, la politique est lue dans la branche analysée. Une PR qui
-modifie `agent-platform/policies/` ne peut pas descendre sous le plancher, mais
-peut par exemple élargir `secret_scan_allowlist_paths` : protégez ce dossier
-par CODEOWNERS.
+Recherche de secrets sur une modification : les chemins exclus (`secret_scan_allowlist_paths`)
+sont ceux de la base, plus ceux du plugin. Une PR ne peut donc pas exclure ses propres
+fichiers : un chemin qu'elle ajoute compte après la fusion. Seule exception, la PR qui
+installe la plateforme. Le rapport `static-analysis.json` donne le nombre de
+fichiers écartés et les dix premiers noms. Un contrôle obligatoire (`mandatory_checks`)
+n'est réussi que si `run-static-analysis.py` le dit : un relecteur ne peut ni le
+déclarer ni remplacer ce rapport par `save-reports.py`. L'agent principal, lui, peut toujours
+écrire dans `.agent-reports/` : en cas de doute, la CI relance le script.
+
+Limite connue : en CI, le reste de la politique est lu dans la branche analysée, comme les
+scripts. Une PR qui modifie `agent-platform/policies/` ne peut pas descendre sous le
+plancher ; protégez quand même ce dossier par CODEOWNERS.
 
 ## Exceptions (acceptation de risque)
 

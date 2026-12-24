@@ -328,21 +328,27 @@ def main(argv=None) -> int:
             ch.setdefault("added", [])
         commit = args.commit or (data.get("commit_sha") if isinstance(data, dict) else None)
     else:
+        sec_policy, limitations = aplib.approved_security_policy(paths, args.base or "HEAD")
         changes, notes = di.collect_git_changes(root, args.base, args.head, args.staged,
                                                 int(review_policy["routing"].get("max_diff_bytes", 5_000_000)))
         limitations += notes
         commit = args.commit or aplib.head_sha(root, args.head or "HEAD")
     findings, secret_check = secret_scan(changes, sec_policy, whole_files=args.all)
     if args.all:
-        allow = sec_policy.get("secret_scan_allowlist_paths", [])
         findings += env_files(changes)
-        if allowed := sum(1 for ch in changes if aplib.match_any(ch["path"], allow)):
-            limitations.append(f"{allowed} file(s) not scanned for secrets (lock files and paths allow-listed by the platform)")
+    allow = sec_policy.get("secret_scan_allowlist_paths") or []
+    left_out = [ch["path"] for ch in changes if ch["status"] != "deleted" and aplib.match_any(ch["path"], allow)]
     if notes_trunc := [n for n in limitations if "content not analysed" in n]:
         secret_check.update(status="ERROR", details="diff not scanned: " + notes_trunc[0])
     if binary := [ch["path"] for ch in changes if ch.get("binary")]:
         secret_check["details"] += f"; {len(binary)} binary or oversized file(s) not scanned"
-        limitations.append(f"{len(binary)} binary or oversized file(s) not scanned for secrets: " + ", ".join(json.dumps(p) for p in binary[:20]))
+    if left_out:
+        secret_check["details"] += f"; {len(left_out)} file(s) left out by secret_scan_allowlist_paths"
+    for names, why in ((binary, "binary or oversized"), (left_out, "secret_scan_allowlist_paths")):
+        if names:  # a report accepts 2000 characters per line: ten names, and the end of the long ones
+            shown = ", ".join(json.dumps(p if len(p) <= 90 else "..." + p[-90:], ensure_ascii=False) for p in names[:10])
+            more = f" and {len(names) - 10} more" if len(names) > 10 else ""
+            limitations.append(f"{len(names)} file(s) not scanned for secrets ({why}){more}: {shown}"[:1990])
     checks = [secret_check]
     if not args.no_external:
         with tempfile.TemporaryDirectory() as tmp:
