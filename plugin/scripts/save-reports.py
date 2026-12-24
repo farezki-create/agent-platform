@@ -105,6 +105,10 @@ def main(argv=None) -> int:
                 print(f"refused report with invalid agent name: {agent!r}", file=sys.stderr)
                 return 1
             name = f"{agent}--{args.lot}.json" if args.lot is not None else f"{agent}.json"
+            if args.lot is not None and (args.dir / name).is_file():  # the first answer stays, audit-report.py names it
+                kept = sum(1 for _ in (args.dir / "replaced").glob(f"{agent}--{args.lot}--*.json"))
+                aplib.write_output(args.dir / "replaced" / f"{agent}--{args.lot}--{kept + 1}.json",
+                                   (args.dir / name).read_text(encoding="utf-8", errors="replace"))
             aplib.write_output(args.dir / name, aplib.dump_json(rep))
             print(f"saved {args.dir / name}")
 

@@ -430,7 +430,7 @@ live:
               category: security
               finding_type: POTENTIAL
               title: "{schema}.{view_name} : vue lisible par l'API sans la RLS des tables sources"
-              impact: "Une vue sans security_invoker lit avec les droits de son propriétaire et une vue matérialisée n'a pas de RLS : des lignes protégées dans les tables sources peuvent être lisibles par tous."
+              impact: "Une vue sans security_invoker lit avec les droits de son propriétaire et une vue matérialisée n'a pas de RLS : des lignes protégées dans les tables sources peuvent être lisibles par tous. Si `insertable` est vrai dans la preuve, elles peuvent aussi être ajoutées par ce moyen."
               recommendation: "Créer la vue avec security_invoker = true (PostgreSQL 15 ou plus), ou retirer les droits des rôles anon et authenticated si elle n'est pas publique."
               cwe: CWE-863
               effort: S
@@ -439,7 +439,7 @@ live:
               category: security
               finding_type: POTENTIAL
               title: "{schema}.{view_name} : table externe lisible par l'API, sans RLS"
-              impact: "Une table externe n'a pas de RLS : toutes les lignes visibles par le compte de connexion peuvent être lisibles par tous."
+              impact: "Une table externe n'a pas de RLS : toutes les lignes visibles par le compte de connexion peuvent être lisibles par tous. Si `insertable` est vrai dans la preuve, des lignes peuvent aussi être ajoutées."
               recommendation: "Retirer les droits des rôles anon et authenticated, ou déplacer la table externe dans un schéma que l'API n'expose pas."
               cwe: CWE-863
               effort: S
@@ -520,6 +520,8 @@ live:
         - id: sql-foreign-keys-without-index
           what: "Clés étrangères sans index couvrant (un index invalide ne compte pas) ; `partial_index` : il n'existe qu'un index partiel, qui suffit s'il n'écarte que les valeurs nulles."
           sql: "select c.conrelid::regclass::text as table_name, c.conname as constraint_name, exists (select 1 from pg_index i where i.indrelid = c.conrelid and i.indisvalid and i.indnkeyatts >= cardinality(c.conkey) and i.indpred is not null and (i.indkey::int2[])[0:cardinality(c.conkey) - 1] @> c.conkey) as partial_index from pg_constraint c where c.contype = 'f' and c.conparentid = 0 and c.connamespace = 'public'::regnamespace and not exists (select 1 from pg_index i where i.indrelid = c.conrelid and i.indisvalid and i.indnkeyatts >= cardinality(c.conkey) and i.indpred is null and (i.indkey::int2[])[0:cardinality(c.conkey) - 1] @> c.conkey) order by 1, 2"
+          limits:
+            - {when: {partial_index: true}, text: "au moins une clé étrangère n'a qu'un index partiel : vérifier dans la preuve qu'il n'écarte que les valeurs nulles."}
           finding:
             where: {partial_index: false}
             severity: LOW
@@ -553,7 +555,7 @@ live:
           sql: "select r.rolname as role, n.nspname as schema, c.relname as table_name, c.relrowsecurity as rls_enabled, has_table_privilege(r.oid, c.oid, 'SELECT') as can_select, has_table_privilege(r.oid, c.oid, 'INSERT') as can_insert, has_table_privilege(r.oid, c.oid, 'UPDATE') as can_update, has_table_privilege(r.oid, c.oid, 'DELETE') as can_delete, has_any_column_privilege(r.oid, c.oid, 'SELECT') as can_select_some_columns, has_any_column_privilege(r.oid, c.oid, 'INSERT, UPDATE') as can_write_some_columns from pg_class c join pg_namespace n on n.oid = c.relnamespace join pg_roles r on r.rolname in ('anon', 'authenticated') where c.relkind in ('r', 'p') and n.nspname = 'public' and has_schema_privilege(r.oid, n.oid, 'USAGE') and (has_table_privilege(r.oid, c.oid, 'SELECT, INSERT, UPDATE, DELETE') or has_any_column_privilege(r.oid, c.oid, 'SELECT, INSERT, UPDATE')) order by 1, 2, 3"
         - id: sql-storage-buckets
           what: "Buckets de stockage et leur visibilité."
-          sql: "select id, name, public, file_size_limit, allowed_mime_types from storage.buckets order by 1"
+          sql: "select id, name, public is true as public, file_size_limit, allowed_mime_types from storage.buckets order by 1"
           finding:
             where: {public: true}
             severity: MEDIUM
@@ -567,7 +569,7 @@ live:
         - id: sql-slow-statements
           logs: true
           what: "Requêtes les plus coûteuses (pg_stat_statements) : lectures et écritures seulement. PostgreSQL y remplace la plupart des valeurs, pas les commentaires ni toujours les littéraux : ils ne sont retirés qu'au contrôle des preuves, d'où le même accord que pour les journaux. Les commandes d'administration, enregistrées telles quelles, sont exclues."
-          sql: "select calls, round(mean_exec_time::numeric, 1) as mean_ms, round(total_exec_time::numeric) as total_ms, rows, left(query, 300) as query from pg_stat_statements where query ~* '^([[:space:](]|/[*]([^*]|[*]+[^*/])*[*]+/|-{2}[^[:cntrl:]]*[[:cntrl:]])*(select|insert|update|delete|merge|with)[^[:alnum:]_]' or query = '<insufficient privilege>' order by total_exec_time desc limit 25"
+          sql: "select calls, round(mean_exec_time::numeric, 1) as mean_ms, round(total_exec_time::numeric) as total_ms, rows, left(query, 300) as query from pg_stat_statements where query ~* '^([[:space:](]|/[*]([^*]|[*]+[^*/])*[*]+/|-{2}([^[:cntrl:]]|[[:blank:]])*[[:cntrl:]])*(select|insert|update|delete|merge|with)[^[:alnum:]_]' or query = '<insufficient privilege>' order by total_exec_time desc limit 25"
           limits:
             - {when: {query: "<insufficient privilege>"}, text: "le texte de certaines requêtes coûteuses est masqué au rôle qui collecte."}
     vercel:

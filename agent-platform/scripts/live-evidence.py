@@ -335,7 +335,7 @@ def row_findings(op: dict, rows: list, limit: int) -> tuple[list[dict], int, str
 _SQL_VALUES = re.compile(r'(?P<name>"(?:[^"]|"")*(?:"|\Z))'
                          r"|(?P<number>(?<![\w$.])(?:0[xXoObB][0-9A-Fa-f_]+|(?:\d[\d_]*(?:\.[\d_]*)?|\.\d[\d_]*)(?:[eE][+-]?[\d_]+)?))"
                          r"|/\*|--[^\n]*|\b[eE]'(?:[^'\\]|\\.|'')*(?:'|\Z)"
-                         r"|'(?:[^']|'')*(?:'|\Z)|\$(?P<tag>[A-Za-z_]\w*)?\$.*?(?:\$(?P=tag)\$|\Z)", re.S)
+                         r"|'(?:[^']|'')*(?:'|\Z)|\$(?P<tag>(?:[A-Za-z_]\w*)?)\$.*?(?:\$(?P=tag)\$|\Z)", re.S)
 
 
 def without_values(sql: str) -> str:

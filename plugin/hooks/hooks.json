@@ -6,7 +6,8 @@
         "hooks": [
           {
             "type": "command",
-            "command": "python3 \"${CLAUDE_PLUGIN_ROOT}/scripts/guard-readonly.py\" --only-review-agents"
+            "command": "python3 \"${CLAUDE_PLUGIN_ROOT}/scripts/guard-readonly.py\" --only-review-agents",
+            "timeout": 60
           }
         ]
       }

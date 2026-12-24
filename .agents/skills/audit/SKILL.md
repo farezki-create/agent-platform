@@ -28,8 +28,8 @@ tu ne corriges aucune anomalie dans ce workflow. `D` = `.agent-reports/audit`.
    `python3 agent-platform/scripts/map-app.py --new-audit --out .agent-reports/audit/app-map.json`
    Montre à l'utilisateur les relecteurs et le nombre de lots : un lot = un
    sous-agent. Au-delà de 20 lots, donne ce nombre et demande confirmation.
-   Le script retient les fichiers de données (exports, jeux de données, `seed.sql`,
-   `*.tfvars`), les `.env`, les clés et les fichiers d'identifiants : aucun lot ne
+   Le script retient les fichiers de données (CSV, tableurs, PDF, journaux, bases
+   locales, exports, `seed.sql`, `*.tfvars`), les `.env`, les clés et les fichiers d'identifiants : aucun lot ne
    les contient. S'il en liste, nomme-les et dis que les lire enverrait leur contenu
    au fournisseur du modèle. Relance avec `--include-data` **seulement** après un
    « oui » de l'utilisateur dans cette conversation ; les `.env`, clés et
@@ -50,6 +50,8 @@ tu ne corriges aucune anomalie dans ce workflow. `D` = `.agent-reports/audit`.
    paquets ; `--registry` seulement si l'utilisateur donne le sien, jamais d'après
    le dépôt) :
    `python3 agent-platform/scripts/run-static-analysis.py --all --out .agent-reports/audit/reports/static-analysis.json`
+   Dis d'abord à l'utilisateur que la commande suivante envoie les noms et versions des
+   paquets au registre npm (internes compris) ; s'il refuse, ne la lance pas.
    `python3 agent-platform/scripts/run-deps-audit.py --out .agent-reports/audit/reports/deps-audit.json`
 4. Contrôles du projet (lint, types, tests, build). Ils **exécutent le code du
    dépôt**, avec les droits de l'utilisateur. `python3 agent-platform/scripts/run-project-checks.py --plan`

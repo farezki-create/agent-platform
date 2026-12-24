@@ -107,8 +107,9 @@ profiles:
     # runs a program, or reads a file not named on the command line (-f, -O,
     # --contents, --files0-from, --no-index...), changes how file names are
     # written (colour, --null), follows a file under another name (--follow,
-    # git log -L), or chooses the files or commits of a patch (-S, -G,
-    # --diff-filter, a patch in git log) must never be added here.
+    # git log -L), or chooses the files or commits of a patch (-S, -G, a patch
+    # in git log, --diff-filter in git diff and git show) must never be added
+    # here. git log accepts --diff-filter: it prints names only.
     # numeric: `-5` accepted. max_args: maximum number of files.
     shell_options:
       git diff:
@@ -161,7 +162,7 @@ profiles:
       grep:
         numeric: true
         options: >-
-          -E -F -G -P -i -y -v -w -x -c -l -L -q -s -n -H -h -o -b -I -r -T -e= -m= -A= -B= -C=
+          -E -F -G -P -i -v -w -x -c -l -L -q -s -n -H -h -o -b -I -r -T -e= -m= -A= -B= -C=
           --extended-regexp --fixed-strings --basic-regexp --perl-regexp --ignore-case --invert-match --word-regexp --line-regexp
           --count --files-with-matches --files-without-match --quiet --silent --no-messages --line-number --with-filename --no-filename
           --only-matching --byte-offset --recursive --regexp= --max-count=

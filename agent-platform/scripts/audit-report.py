@@ -234,6 +234,16 @@ def evaluate(audit_dir: Path, app_map: dict, policy: dict, review_policy: dict, 
         limitations += [{"source": lot["id"], "text": t} for t in data["limitations"]]
         lots_out.append(row)
 
+    for path in sorted((reports_dir / "replaced").glob("*.json")):
+        agent, _, rest = path.stem.partition("--")
+        try:
+            n = f"{len(json.loads(path.read_text(encoding='utf-8'))['findings'])} constat(s)"
+        except (OSError, ValueError, KeyError, TypeError):
+            n = "illisible"
+        now = next((len(d["findings"]) for lot, d in valid if lot == f"{agent}#{rest.split('--')[0]}"), 0)
+        limitations.append({"source": "save-reports", "text": f"lot {agent}#{rest.split('--')[0]} : une réponse ({n}) a été remplacée ; "
+                            f"le rapport retenu a {now} constat(s). L'ancienne est dans reports/replaced/{path.name}."})
+
     # ---------------- deterministic reports --------------------------------
     checks_out: list[dict] = []
     for name in TIER0:
@@ -475,6 +485,8 @@ def to_markdown(res: dict, app_map: dict, policy: dict) -> str:
            f"{comp['files_read']} fichier(s) déclaré(s) lu(s) par au moins un relecteur sur {comp['files_to_read']} ({comp['coverage_pct']} %)",
            "- Contexte : " + ", ".join(f"{label} {_txt(res['context'][key])}" for key, label in CONTEXT.items()),
            "- Constats (hors exceptions) : " + ", ".join(f"{k} {v}" for k, v in res["counts"].items())]
+    out.append("- Une bonne note ne prouve pas la sûreté d'un dépôt inconnu : la lecture est déclarée par les relecteurs, "
+               "que son contenu peut influencer.")
     if g["capped"]:
         out.append(f"- Note globale plafonnée à {g['grade']} : au moins un constat critique confirmé.")
     if comp["reasons"]:
@@ -736,7 +748,7 @@ def main(argv=None) -> int:
         "policy_version": str(policy.get("version", 1)), "harness": args.harness[:80], "model": args.model[:80]})
     if args.list:
         for f in sorted(res["findings"], key=lambda f: (str(f["file"]), f["line"] or 0)):
-            print(f"{' + '.join(f['sources'])} | {f['severity']} | {f['file'] or '-'}:{f['line'] or '-'} | {f['title']}")
+            print(f"{' + '.join(f['sources'])} | {f['severity']} | {_txt(f['file'] or '-')}:{f['line'] or '-'} | {_txt(f['title'])}")
         return 0
     res["limitations"] += [{"source": "exceptions", "text": n} for n in exc_notes]
     res["limitations"] += [{"source": "map-app", "text": n} for n in app_map.get("notes", [])]

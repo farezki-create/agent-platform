@@ -149,7 +149,7 @@ def coverage_pct(root: Path) -> float | None:
 
 
 def main(argv=None) -> int:
-    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap = argparse.ArgumentParser(allow_abbrev=False, description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--root", type=Path, default=None)
     ap.add_argument("--only", help="comma-separated subset of: " + ", ".join(ROLES))
     ap.add_argument("--plan", action="store_true", help="print the commands that would run, and stop")

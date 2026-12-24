@@ -125,16 +125,17 @@ def _arg(path: str) -> str:
 
 
 def run_external(root: Path, changed: list[str], tmp: Path,
-                 whole_repo: bool = False) -> tuple[list[dict], list[dict], list[str]]:
+                 whole_repo: bool = False, trusted: bool = False) -> tuple[list[dict], list[dict], list[str]]:
     """External tools, when installed.
 
-    whole_repo (audit): the repository is not trusted. The tools get a reduced
-    environment and not the configuration of the repository; those that would
-    still load it (it can name code to run) are skipped.
+    Unless `trusted` (--trust-config), the tools get a reduced environment and
+    not the configuration of the repository or of the reviewed branch; those
+    that would still load it (it can name code to run) are skipped.
+    whole_repo (audit): every file, not only the changed ones.
     """
     findings, checks, limits = [], [], []
-    env = aplib.reduced_env() if whole_repo else None
-    if whole_repo:
+    env = None if trusted else aplib.reduced_env()
+    if not trusted:
         for name in (".gitleaksignore", ".semgrepignore"):
             if (root / name).exists():
                 limits.append(f"The repository has a {name}: the paths or results it lists may be missing here.")
@@ -150,7 +151,7 @@ def run_external(root: Path, changed: list[str], tmp: Path,
     if shutil.which("gitleaks"):
         out = tmp / "gitleaks.json"
         neutral = []
-        if whole_repo:  # else gitleaks reads the .gitleaks.toml of the repository
+        if not trusted:  # else gitleaks reads the .gitleaks.toml of the repository
             (tmp / "gitleaks.toml").write_text("[extend]\nuseDefault = true\n", encoding="utf-8")
             neutral = ["--config", str(tmp / "gitleaks.toml")]
         p = _run(["gitleaks", "detect", "--no-banner", "--redact", "--no-git", "--source", ".",
@@ -209,7 +210,7 @@ def run_external(root: Path, changed: list[str], tmp: Path,
     if shutil.which("trivy"):
         # trivy reads trivy.yaml and .trivyignore in the current directory
         p = _run(["trivy", "fs", "--format", "json", "--quiet", "--scanners", "vuln,misconfig",
-                  str(root) if whole_repo else "."], tmp if whole_repo else root, env)
+                  "." if trusted else str(root)], root if trusted else tmp, env)
         try:
             res = json.loads(p.stdout or "{}")
             n = bad = 0
@@ -249,7 +250,7 @@ def run_external(root: Path, changed: list[str], tmp: Path,
         skipped("deps-trivy", "trivy", "trivy not installed")
 
     # Database and IaC linters: status only, interpreted by the specialists.
-    not_trusted = "not run in an audit: it loads the configuration of the repository, which can name code to run"
+    not_trusted = "not run without --trust-config: it loads the configuration of the repository, which can name code to run"
     for name, tool, files, cmd in [
         # --library-path none: a comment of a .sql file can otherwise name Python modules to import
         ("sql-sqlfluff", "sqlfluff", sql, ["sqlfluff", "lint", "--dialect", "postgres", "--format", "json",
@@ -258,7 +259,7 @@ def run_external(root: Path, changed: list[str], tmp: Path,
     ]:
         if not files:
             continue
-        if whole_repo and tool == "sqlfluff":  # comments of the .sql files are configuration too
+        if not trusted and tool == "sqlfluff":  # comments of the .sql files are configuration too
             skipped(name, tool, not_trusted)
             limits.append(f"{tool} not run: run it yourself on a repository you trust.")
             continue
@@ -272,7 +273,7 @@ def run_external(root: Path, changed: list[str], tmp: Path,
                              ("iac-checkov", "checkov", lambda d: ["checkov", "-d", _arg(d), "--compact", "--quiet"])]:
         if not tf_dirs:
             continue
-        if whole_repo:
+        if not trusted:
             skipped(name, tool, not_trusted)
             limits.append(f"{tool} not run: run it yourself on a repository you trust.")
             continue
@@ -291,7 +292,7 @@ def run_external(root: Path, changed: list[str], tmp: Path,
 
 
 def main(argv=None) -> int:
-    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap = argparse.ArgumentParser(allow_abbrev=False, description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--root", type=Path, default=Path.cwd())
     ap.add_argument("--base")
     ap.add_argument("--head")
@@ -299,6 +300,8 @@ def main(argv=None) -> int:
     ap.add_argument("--changes-json", type=Path)
     ap.add_argument("--commit")
     ap.add_argument("--all", action="store_true", help="audit: scan every tracked file instead of a diff")
+    ap.add_argument("--trust-config", action="store_true",
+                    help="the USER trusts this branch: SQLFluff, TFLint and Checkov run with its configuration (it can name code to run)")
     ap.add_argument("--no-external", action="store_true", help="built-in checks only")
     ap.add_argument("--out", type=Path)
     args = ap.parse_args(argv)
@@ -340,7 +343,7 @@ def main(argv=None) -> int:
     if not args.no_external:
         with tempfile.TemporaryDirectory() as tmp:
             ext_f, ext_c, ext_l = run_external(root, [c["path"] for c in changes if c["status"] != "deleted"],
-                                               Path(tmp), whole_repo=args.all)
+                                               Path(tmp), whole_repo=args.all, trusted=args.trust_config)
         if args.all:  # one key seen by both scanners is one finding, whatever is installed
             seen = {(f["file"], f["line"]) for f in ext_f if f["tool"] == "gitleaks"}
             findings = [f for f in findings if (f["file"], f["line"]) not in seen]

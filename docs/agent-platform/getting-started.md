@@ -159,7 +159,7 @@ dernier commit.
 
 | Commande | Lit |
 |---|---|
-| `/audit` | le code suivi par Git, plus lint, types, tests et `npm audit` s'ils sont disponibles |
+| `/audit` | le code suivi par Git, plus lint, types, tests et `npm audit` s'ils sont disponibles (`npm audit` envoie les noms et versions des paquets au registre npm) |
 | `/audit live` | la même chose, plus l'application en service, en lecture seule |
 
 Déroulement : cartographie (pages, fonctions, tables, services externes),
@@ -192,8 +192,9 @@ Comment lire le rapport :
   `AGENTS.md`, `.claude/` ou `.mcp.json` comme des ordres avant même la commande : la
   cartographie les liste, mais trop tard pour l'empêcher. Ouvrez d'abord ces fichiers
   vous-même et gardez les demandes d'autorisation actives.
-- SQLFluff, TFLint et Checkov ne sont pas lancés pendant un audit : ils chargent la
-  configuration du dépôt, qui peut désigner du code à exécuter.
+- SQLFluff, TFLint et Checkov ne sont lancés, en audit comme en revue, qu'avec
+  `run-static-analysis.py --trust-config` : ils chargent la configuration du dépôt, qui
+  peut désigner du code à exécuter.
 - Seul le `package-lock.json` de la racine est contrôlé pour les vulnérabilités
   connues ; d'autres dépendances (Python, Go, sous-dossiers…) rendent l'audit PARTIEL.
 - Si un relecteur spécialisé atteint son nombre maximal de lots (`max_lots` dans

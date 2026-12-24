@@ -7,7 +7,7 @@
 | Agents de revue (Tier 4 et 5) | lire, rechercher, lancer des commandes d'analyse en lecture seule, produire un rapport JSON | écrire, corriger, committer, pousser, déployer, accéder au réseau ou à la production, désactiver un contrôle |
 | Agent principal (`/review`) | orchestrer, enregistrer les rapports **tels quels**, lancer les scripts déterministes | modifier le code analysé, éditer un rapport, changer un verdict |
 | Agents de développement | implémenter des corrections (hors workflow de revue) | approuver leurs propres exceptions |
-| Scripts déterministes | router, valider, décider du verdict | — (pas de LLM ; pas de réseau, sauf `run-deps-audit.py` et `live-evidence.py --probe`, lancés par l'agent principal seulement) |
+| Scripts déterministes | router, valider, décider du verdict | — (pas de LLM ; pas de réseau, sauf `run-static-analysis.py` si Semgrep ou Trivy est installé (règles et base de vulnérabilités), `run-deps-audit.py` (`npm audit` envoie les noms et versions des paquets au registre npm) et `live-evidence.py --probe`, lancés par l'agent principal seulement) |
 | Humains | approuver les exceptions, modifier les politiques, configurer secrets et protections de branche | — |
 
 **Exception unique, `/audit live`** : après confirmation de la cible par
@@ -29,10 +29,18 @@ Claude Code) : ni le nettoyage ni `--purge` n'y touchent, supprimez-la vous-mêm
 Claude Code, le garde-fou refuse aux relecteurs les sorties enregistrées par l'outil. Le script ne sait pas quel fournisseur de modèle les
 lit ni dans quel pays : c'est à vous de le vérifier avant de lancer `live`.
 
+**Vos accords** : `--trusted-by-user`, `--include-data`, `--include-flagged` et
+`--trust-config` sont écrits par l'agent principal d'après votre réponse ; les scripts ne
+peuvent pas la vérifier. Avec le plugin Claude Code, un contrôle demande en plus votre
+confirmation quand une commande contient l'une de ces options. Ailleurs, gardez les
+demandes d'autorisation actives.
+
 **Outils des relecteurs** : lecture seule (git, recherche, `jq`). Les analyseurs
 (Semgrep, Trivy, SQLFluff, Checkov…) chargent la configuration du dépôt analysé ou
 vont sur le réseau : l'agent principal les lance avec `run-static-analysis.py`, les
-relecteurs lisent son rapport. `guard-readonly.py` fonctionne par liste fermée :
+relecteurs lisent son rapport. SQLFluff, TFLint et Checkov, dont la configuration peut
+désigner du code à exécuter, ne tournent qu'avec `--trust-config`, si vous faites
+confiance à la branche. `guard-readonly.py` fonctionne par liste fermée :
 une commande passe seulement si elle est faite de mots simples (ni variable, ni `~`,
 ni substitution) et si chacune de ses options figure dans `shell_options`
 (`permissions-policy.yaml`). Il refuse aussi les fichiers hors du dépôt, les `.env`,
@@ -42,14 +50,18 @@ certitude, il refuse. Ce qu'il ne peut pas prévoir est refusé d'office : patch
 `git log`, recherche dans l'historique (`-S`, `-G`), jokers sur un nom caché (`.e*`),
 fichiers cachés ou ignorés dans `rg`, filtres de Grep autres que `*.ts` ou `*.{ts,md}`.
 Pour l'historique : `git log --oneline -- <chemin>`, puis `git show <commit> -- <chemin>`. Pendant un audit,
-un fichier inconnu de la cartographie (ignoré par git, ou effacé depuis) est jugé
-d'après son nom, même si vous avez accepté la lecture des données : l'accord vaut pour
-les fichiers nommés. Ces restrictions durent jusqu'au rapport de l'audit, ou jusqu'à
+un fichier inconnu de la cartographie (ignoré ou non suivi par git) est refusé, comme le
+contenu des autres versions des fichiers (`git show`, `git diff`, recherche dans un
+commit) : personne n'y a cherché de secret. Si le dépôt a changé de commit depuis la
+cartographie, un fichier est jugé d'après son nom. Les preuves de `live` sont refusées
+tant qu'elles ne sont pas nettoyées. Ces restrictions durent jusqu'au rapport de l'audit, ou jusqu'à
 `map-app.py --close` s'il a été interrompu. Un paramètre d'outil inconnu (par exemple
 l'envoi vers une autre machine) est refusé. Une commande inoffensive peut donc être refusée : le relecteur la réécrit.
 Limites : une valeur recopiée dans un fichier au nom ordinaire n'est pas reconnue, et
-un compte ou une liste de fichiers trouvés renseigne un peu sur un fichier retenu ; il
-suppose que `git`, `grep` et `rg` du shell sont ceux du système, pas des alias. Il
+les recherches qui n'affichent que des noms ou des comptes (`-l`, `-c`, mode par défaut
+de Grep) lisent aussi les fichiers retenus : en les répétant, on peut en deviner une
+valeur courte, caractère par caractère. Il suppose que `git` et `rg` du shell sont ceux
+du système, pas des alias. Il
 ne remplace pas le retrait des secrets du dépôt.
 Avec Codex, Cursor, Copilot ou OpenCode, les sous-agents peuvent hériter des
 connecteurs de la session : débranchez ceux de production après la collecte de

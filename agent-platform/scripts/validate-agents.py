@@ -24,7 +24,7 @@ NEVER_ALLOWED = {"--output", "--ext-diff", "--textconv", "--no-index", "--open-f
                  "--out", "--markdown-out", "--changes-json", "-delete", "-exec", "-execdir", "-ok", "-okdir", "-fprint", "-fprint0",
                  "-fprintf", "-fls", "-O", "--null", "--null-data", "--follow", "--today"}
 _CHOOSES_FILES = {"-S", "-G", "-C", "-L", "-R", "-a", "--text", "--relative", "--color", "-c", "--cc", "-m"}
-NEVER_ALLOWED_FOR = {"sort": {"-o", "-T"}, "grep": {"-f", "-z", "-Z", "--color", "--colour", "-R", "--dereference-recursive"},
+NEVER_ALLOWED_FOR = {"sort": {"-o", "-T"}, "grep": {"-f", "-z", "-Z", "--color", "--colour", "-R", "--dereference-recursive", "-y"},
                      "git grep": {"-f", "-z", "--color"}, "ls": {"-L", "--dereference"},
                      "rg": {"-f", "-z", "-L", "--passthru", "-p", "--pretty", "-0", "--color", "-u", "-.", "--hidden", "--unrestricted", "--no-ignore"},
                      "jq": {"-f", "-L"}, "git status": {"-v"}, "tail": {"-f", "-F"},

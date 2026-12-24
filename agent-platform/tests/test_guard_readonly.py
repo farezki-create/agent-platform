@@ -1,6 +1,8 @@
 """Technical read-only enforcement for review agents (hook guard)."""
 import json
 import shutil
+import subprocess
+import sys
 import tempfile
 import unittest
 import unittest.mock
@@ -26,15 +28,12 @@ class WithheldFiles(unittest.TestCase):
             cls.write(rel, "KEY process.env.KEY\n")
         run(["git", "add", "-A"], cwd=cls.dir)
         run(["git", "commit", "-qm", "clean"], cwd=cls.dir)
-        for rel in (".env", ".envrc", "certs/server.key", "seeds/people.csv", "src/a.ts"):
+        for rel in (".env", ".envrc", "certs/server.key", "seeds/credentials.json", "src/a.ts"):
             cls.write(rel, "KEY=1\n")
         run(["git", "add", "-A"], cwd=cls.dir)
         run(["git", "commit", "-qm", "secrets"], cwd=cls.dir)
         cls.write(".env.local", "KEY=1\n")  # not tracked
         (cls.dir / "link.txt").symlink_to(".env")
-        sha = run(["git", "rev-parse", "HEAD"], cwd=cls.dir).stdout.strip()
-        cls.write(".agent-reports/audit/app-map.json", json.dumps(
-            {"commit_sha": sha, "excluded": [{"path": "seeds/people.csv", "withheld": True}, {"path": "README.md"}], "lots": []}))
 
     @classmethod
     def tearDownClass(cls):
@@ -46,7 +45,7 @@ class WithheldFiles(unittest.TestCase):
         (cls.dir / rel).write_text(text)
 
     def test_shell(self):
-        for cmd in ["cat .env", "cat ./.env.local", "head -5 .envrc", "cat .e*", "cat certs/*", "cat link.txt", "cat seeds/people.csv",
+        for cmd in ["cat .env", "cat ./.env.local", "head -5 .envrc", "cat .e*", "cat certs/*", "cat link.txt", "cat seeds/credentials.json",
                     "git show HEAD:.env", "git show HEAD:./.env", "git grep -n KEY", "git grep KEY -- seeds", "grep -rn KEY .",
                     "grep -Rn KEY", "grep KEY -r seeds", "rg KEY", "rg KEY certs", "rg --hidden KEY", "rg -L KEY", "grep -re K .", "grep -rnC3 KEY .", "rg -uu KEY", "git show HEAD",
                     "git diff HEAD~1", "git diff HEAD~1 HEAD | head -50", "git log -p", "git blame .env", "jq -R . .env",
@@ -106,7 +105,7 @@ class WithheldFiles(unittest.TestCase):
     def test_read_and_grep_tools(self):
         def ok(tool, **ti):
             return guard.decide({"tool_name": tool, "tool_input": ti, "cwd": str(self.dir)}, PROFILE)[0]
-        for ti in ({"file_path": f"{self.dir}/.env"}, {"file_path": "seeds/people.csv"}, {"file_path": f"{self.dir}/link.txt"},
+        for ti in ({"file_path": f"{self.dir}/.env"}, {"file_path": "seeds/credentials.json"}, {"file_path": f"{self.dir}/link.txt"},
                    {"file_path": "/etc/passwd"}, {"file_path": str(self.dir / ".git/config")}):
             self.assertFalse(ok("Read", **ti), ti)
         self.assertTrue(ok("Read", file_path=f"{self.dir}/src/a.ts"))
@@ -149,9 +148,50 @@ class WithheldFiles(unittest.TestCase):
 
     def test_a_listing_with_strange_names_is_refused(self):
         real = guard._run
-        for answer in ((0, "\x1b[35msrc/a.ts\x1b[m\0"), (0, "src/gone.ts\0"), (2, ""), (0, "src/\ufffd.ts\0")):
-            with unittest.mock.patch.object(guard, "_run", lambda cwd, argv, a=answer: a if argv[0] == "grep" else real(cwd, argv)):
-                self.assertFalse(guard.check_command("grep -rn KEY src", PROFILE, self.dir)[0], answer)
+        for answer in ((0, "\x1b[35msrc/a.ts\x1b[m\0"), (0, "HEAD:src/a.ts\0"), (2, ""), (0, "src/\ufffd.ts\0")):
+            with unittest.mock.patch.object(guard, "_run", lambda cwd, argv, a=answer: a if argv[:2] == ["git", "grep"] else real(cwd, argv)):
+                self.assertFalse(guard.check_command("git grep -n KEY src", PROFILE, self.dir)[0], answer)
+
+    def test_a_pattern_after_the_dashes_is_refused(self):
+        for cmd in ("git grep -- KEY HEAD", "git grep -n -- KEY HEAD~1", "git grep -- KEY", "git grep -- KEY HEAD:seeds"):
+            self.assertFalse(guard.check_command(cmd, PROFILE, self.dir)[0], cmd)
+        for cmd in ("git grep KEY -- src", "git grep -e KEY -- src", "git grep KEY HEAD -- src"):
+            self.assertEqual(guard.check_command(cmd, PROFILE, self.dir), (True, "allowed"), cmd)
+
+    def test_grep_is_judged_by_names_not_by_its_answer(self):
+        for cmd in ("grep -rn nothing-has-this .", "grep -rn nothing-has-this --include='*.ts' --include='*.key' .", "grep -rn x --include='.e*' .", "grep -y KEY src/a.ts"):
+            self.assertFalse(guard.check_command(cmd, PROFILE, self.dir)[0], cmd)
+        for cmd in ("grep -rn KEY src", "grep -rn KEY --include='*.ts' --include='*.md' ."):
+            self.assertEqual(guard.check_command(cmd, PROFILE, self.dir), (True, "allowed"), cmd)
+
+    def test_the_check_has_a_time_limit(self):
+        with unittest.mock.patch.object(guard, "MAX_TOTAL", -1):
+            self.assertFalse(guard.check_command("cat src/a.ts", PROFILE, self.dir)[0])
+        self.assertFalse(guard.check_command("cat src/a.ts" + " | cat" * 9, PROFILE, self.dir)[0])
+
+    def test_raw_production_evidence_waits_for_its_cleaning(self):
+        with tempfile.TemporaryDirectory() as d:
+            top = Path(d).resolve()
+            run(["git", "init", "-q"], cwd=top)
+            for name in ("live/logs.json", "reports/x.json"):
+                (top / ".agent-reports/audit" / name).parent.mkdir(parents=True, exist_ok=True)
+                (top / ".agent-reports/audit" / name).write_text("{}")
+            for cmd in ("cat .agent-reports/audit/live/logs.json", "grep -rn x .agent-reports"):
+                self.assertFalse(guard.check_command(cmd, PROFILE, top)[0], cmd)
+            (top / ".agent-reports/audit/reports/live-evidence.json").write_text("{}")
+            self.assertTrue(guard.check_command("cat .agent-reports/audit/live/logs.json", PROFILE, top)[0])
+
+    def test_an_agreement_written_by_the_main_agent_is_asked_again(self):
+        def answer(command, **more):
+            event = {"tool_name": "Bash", "tool_input": {"command": command}, "cwd": str(self.dir), **more}
+            p = subprocess.run([sys.executable, str(SCRIPTS / "guard-readonly.py"), "--only-review-agents"], input=json.dumps(event),
+                               capture_output=True, text=True, check=False)
+            return p.returncode, p.stdout
+        for option in ("--trusted-by-user", "--include-data", "--include-flagged a.ts", "--trust-config"):
+            code, out = answer(f"python3 x.py {option}")
+            self.assertEqual((code, json.loads(out)["hookSpecificOutput"]["permissionDecision"]), (0, "ask"))
+        self.assertEqual(answer("python3 x.py --plan"), (0, ""))
+        self.assertEqual(answer("python3 x.py --include-data", agent_type="agent-platform:code-reviewer")[0], 2)
 
     def test_outputs_saved_by_the_tool_are_never_read(self):
         with tempfile.TemporaryDirectory() as home, unittest.mock.patch.object(guard.Path, "home", lambda: Path(home)):
@@ -227,10 +267,28 @@ class WithheldFiles(unittest.TestCase):
             sha = run(["git", "rev-parse", "HEAD"], cwd=top).stdout.strip()
             m = {"commit_sha": sha, "data_included": False, "excluded": [{"path": "src/list.json"}], "lots": [{"files": ["src/a.ts"]}]}
             put(".agent-reports/audit/app-map.json", json.dumps(m))
-            for cmd in ("cat exports/patients.csv", "grep -rn KEY .", "git log -p", "git show HEAD", "git show HEAD~1:old.csv"):
+            put("exports/local_settings.py")
+            put("new.ts")
+            for cmd in ("cat exports/patients.csv", "grep -rn KEY .", "git log -p", "git show HEAD", "git show HEAD~1:old.csv",
+                        "cat exports/local_settings.py", "cat new.ts", "grep -rn KEY exports", "git show HEAD:src/a.ts", "git show HEAD -- src",
+                        "git diff HEAD~1 -- src", "git grep KEY HEAD -- src", "git grep --cached KEY", "git blame HEAD~1 -- src/a.ts"):
                 self.assertFalse(ok(cmd), cmd)
+            for cmd in ("git log --stat", "git show --stat HEAD", "git diff --name-only HEAD~1", "git grep -n KEY src", "git blame src/a.ts", "ls exports",
+                        f"cat {SCRIPTS}/aplib.py", "grep -rn KEY src"):
+                self.assertTrue(ok(cmd), cmd)
+            def search(**ti):
+                return guard.decide({"tool_name": "Grep", "tool_input": {"pattern": "KEY", "output_mode": "content", **ti}, "cwd": d}, PROFILE)[0]
+            self.assertFalse(search(glob="*.ts"))  # new.ts
+            (top / "new.ts").unlink()
+            self.assertTrue(search(glob="*.ts"))
+            self.assertTrue(search(glob="*.py"))   # ripgrep does not enter exports/
+            self.assertFalse(search(glob="*.py", path="exports"))
             for cmd in ("cat src/a.ts", "cat src/list.json", "cat .agent-reports/audit/app-map.json"):
                 self.assertTrue(ok(cmd), cmd)
+            put(".agent-reports/audit/app-map.json", json.dumps({**m, "excluded": [{"path": "src/list.json", "withheld": True}]}))
+            for cmd in ("cat src/list.json", "git grep 1 -- src", "git grep -- 1 HEAD", "grep -rn 1 src", "git show HEAD:src/list.json"):
+                self.assertFalse(ok(cmd), cmd)
+            self.assertTrue(ok("git grep KEY -- src/a.ts"))
             put(".agent-reports/audit/app-map.json", json.dumps({**m, "data_included": True}))
             self.assertFalse(ok("cat exports/patients.csv"))  # never named to the user
             put(".agent-reports/audit/app-map.json", json.dumps({**m, "data_included": True, "lots": [{"files": ["src/a.ts", "exports/patients.csv"]}]}))
@@ -386,7 +444,6 @@ class GuardTests(unittest.TestCase):
 
     def test_hook_protocol_exit_codes(self):
         def hook(event):
-            import subprocess
             return subprocess.run(["python3", str(SCRIPTS / "guard-readonly.py")], input=json.dumps(event),
                                   capture_output=True, text=True)
         self.assertEqual(hook({"tool_name": "Bash", "tool_input": {"command": "git diff"}}).returncode, 0)
@@ -396,7 +453,6 @@ class GuardTests(unittest.TestCase):
         self.assertEqual(hook({"tool_name": "Edit", "tool_input": {}}).returncode, 2)
 
     def test_fails_closed_on_garbage(self):
-        import subprocess
         p = subprocess.run(["python3", str(SCRIPTS / "guard-readonly.py")], input="not json",
                            capture_output=True, text=True)
         self.assertEqual(p.returncode, 2)

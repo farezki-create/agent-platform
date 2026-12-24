@@ -408,9 +408,13 @@ class Scores(AuditRepo):
         for reports in ([sec], [cr, sec], [], [{**cr, "scope": {"mode": "audit", "lot": "code-reviewer#2"}}]):
             self.assertEqual(self.save(reports, "code-reviewer", "1").returncode, 1)
         self.assertFalse((self.dir / "reports").exists())
+        self.map()
         self.assertEqual(self.save([cr], "code-reviewer", "1").returncode, 0)
         self.assertEqual(self.save([cr], "code-reviewer", "1").returncode, 1)
         self.assertEqual(self.save([cr], "code-reviewer", "1", "--retry").returncode, 0)
+        self.assertEqual(len(list((self.dir / "reports/replaced").glob("code-reviewer--1--*.json"))), 1)
+        self.audit()
+        self.assertIn("a été remplacée", (self.dir / "audit.md").read_text())
 
     def test_report_of_another_lot_is_invalid(self):
         self.deliver(self.map())
@@ -610,6 +614,8 @@ class HostileRepository(AuditRepo):
         log = self.repo.path / "seen"
         with fake_tools(sqlfluff=f"import json, sys\nopen({str(log)!r}, 'w').write(json.dumps(sys.argv[1:]))\n") as env:
             self.script("run-static-analysis.py", "--base", base, "--head", "HEAD", env=env)
+            self.assertFalse(log.exists())  # its configuration comes from the reviewed branch
+            self.script("run-static-analysis.py", "--base", base, "--head", "HEAD", "--trust-config", env=env)
         argv = json.loads(log.read_text())
         self.assertEqual(argv[-1], "./--config=evil.sql")
         self.assertEqual(argv[argv.index("--library-path") + 1], "none")
@@ -791,6 +797,27 @@ class HostileRepository(AuditRepo):
         self.assertIn("(accord déclaré) : src/one.ts.", (self.dir / "audit.md").read_text())
         p = self.script("map-app.py", "--out", str(self.dir / "app-map.json"), "--include-flagged", "src/App.tsx")
         self.assertEqual(p.returncode, 3)
+
+    def test_an_agreement_for_a_file_that_nobody_reads_does_not_stop_the_audit(self):
+        secret = 'password: "hunter2!"\n'
+        for rel, text in (("docs/notes.md", secret), ("dist/app.js", secret), ("src/gen.ts", "// @generated\n" + secret)):
+            self.repo.write(rel, text)
+        self.repo.commit("x")
+        m = self.map(*(x for rel in ("docs/notes.md", "dist/app.js", "src/gen.ts") for x in ("--include-flagged", rel)))
+        self.assertEqual(m["flagged_included"], [f for lot in m["lots"] for f in lot["files"] if f in ("docs/notes.md", "dist/app.js", "src/gen.ts")])
+        self.assertFalse([e for e in m["excluded"] if e.get("secret_lines")])
+
+    def test_patterns_answer_at_once_on_hostile_text(self):
+        start = time.monotonic()
+        self.assertFalse(aplib.is_data("a.log" + "-" * 5000 + "x"))
+        self.assertFalse(aplib.is_data("a.log" + ".1" * 5000 + "x"))
+        map_mod.SecretPatterns(SECURITY).lines("a.yml", "redis://a:" * 20_000)
+        self.assertLess(time.monotonic() - start, 5)
+
+    def test_an_address_without_password_is_not_a_secret(self):
+        rx = next(re.compile(p["regex"]) for p in SECURITY["secret_patterns"] if p["id"] == "connection-string-with-password")
+        self.assertIsNone(rx.search("postgres://localhost:5432/app,contact@host"))
+        self.assertIsNotNone(rx.search("postgres://u:" + "12345678@host/app"))
 
     def test_forms_of_a_possible_secret(self):
         find = map_mod.SecretPatterns(SECURITY)
@@ -1288,6 +1315,7 @@ class LiveEvidence(unittest.TestCase):
         self.assertEqual(out, """select t1."2024", '?' from t1 where nir = ? and x = $2 and y > ?""")
 
     def test_other_forms_of_values_are_removed(self):
+        self.assertEqual(live_mod.without_values("select $$a$$, x from t where y = $q$b$q$"), "select '?', x from t where y = '?'")
         out = live_mod.without_values("select a1 from t where b = 1_000 or c = 0x1F or d = .5 or e = t.x2 or f > 12.5e-3 or g = $1")
         self.assertEqual(out, "select a1 from t where b = ? or c = ? or d = ? or e = t.x2 or f > ? or g = $1")
         patterns = aplib.scrub_patterns(SECURITY)

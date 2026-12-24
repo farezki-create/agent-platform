@@ -35,6 +35,7 @@ import os
 import re
 import subprocess
 import sys
+import time
 import unicodedata
 from pathlib import Path
 
@@ -321,9 +322,10 @@ def parse(words: list[Word], profile: dict, cwd: Path) -> Command:
 # withheld (data files without the user's agreement), and what is outside the
 # repository under review.
 # --------------------------------------------------------------------------- #
-PRUNED_DIRS = {".git", "node_modules", ".venv", "venv"}
 MAX_WALK = 200_000
-MAX_SECONDS = 20
+MAX_SECONDS = 20       # for one command run by the guard
+MAX_TOTAL = 40         # for one decision; the hooks wait longer (60 s)
+MAX_SEGMENTS = 8
 HOW = "leave it out: name other files or folders, or filter by type (*.ts...)"
 _GIT_PRIVATE = re.compile(r"(^|/)\.git/(.*/)?(config(\.worktree)?$|logs/)", re.I)  # may hold an address with a token
 
@@ -339,11 +341,15 @@ def _key(path: str) -> str:
 class Withheld:
     def __init__(self, cwd: Path):
         self.cwd = cwd
+        self.stop = time.monotonic() + MAX_TOTAL
         top = _git(cwd, "rev-parse", "--show-toplevel")
         self.root = Path(top.strip()).resolve() if top else cwd
         self.listed: set[str] = set()   # withheld by the map of the audit
         self.sorted: set[str] = set()   # seen by the map and not withheld
-        self.data_rule = False          # during an audit, a file the map does not know is judged by its name
+        self.data_rule = False          # an audit is in progress: only what its map has checked is read
+        # production evidence is raw until live-evidence.py --validate has written its report
+        self.raw_live = not (self.root / ".agent-reports/audit/reports/live-evidence.json").is_file()
+        self._ignored: set[str] | None = None
         audit_map = self.root / ".agent-reports/audit/app-map.json"
         if not os.path.lexists(audit_map):
             return
@@ -366,14 +372,18 @@ class Withheld:
         if aplib.is_secret_file(path) or _GIT_PRIVATE.search(path):
             return True
         key = _key(path)
-        if key in self.listed:
+        if key in self.listed or (self.raw_live and key.startswith(".agent-reports/audit/live/")):
             return True
         if not self.data_rule or key in self.sorted or key.startswith(".agent-reports/"):
             return False
+        full, size = self.root / path, 0  # 0: not in the working tree, judged by its name
         try:
-            size = (self.root / path).stat().st_size
+            if full.is_file():
+                if self.sorted and full.is_relative_to(self.root):
+                    return True  # ignored by git or not tracked: nobody looked for secrets in it
+                size = full.stat().st_size
         except (OSError, ValueError):
-            size = 0  # a file of another commit: judged by its name
+            pass
         return aplib.is_data(path, size)
 
     def _forms(self, path: str) -> list[Path]:
@@ -421,24 +431,34 @@ class Withheld:
         return (f"{path[-120:]!r} is outside the repository under review (an output too long to be shown is not read "
                 "again: narrow the command)") if self.outside(path) else None
 
-    def _skipped(self, folder: Path) -> bool:
-        """A folder that ripgrep does not enter: ignored by git, and no other file of rules brings it back."""
-        parents = [p for p in folder.parents if p.is_relative_to(self.root)]
-        if any(os.path.lexists(p / n) for p in parents for n in (".ignore", ".rgignore")):
+    def _skipped(self, path: Path) -> bool:
+        """A file or folder that ripgrep does not read: ignored by git, and no other file of rules brings it back."""
+        if self._ignored is None:
+            out = _git(self.root, "ls-files", "-o", "-i", "--exclude-standard", "--directory", "-z")
+            self._ignored = {x.rstrip("/") for x in (out or "").split("\0") if x}
+        if not path.is_relative_to(self.root) or path.relative_to(self.root).as_posix() not in self._ignored:
             return False
-        res = _run(self.cwd, ["git", "check-ignore", "-q", "--", str(folder)])
-        return bool(res) and res[0] == 0
+        parents = [p for p in path.parents if p.is_relative_to(self.root)]
+        return not any(os.path.lexists(p / n) for p in parents for n in (".ignore", ".rgignore"))
 
-    def under(self, folder: str) -> list[str] | None:
-        """Withheld files below a folder, relative to it (None: too many files to know)."""
+    def under(self, folder: str, every: bool) -> list[str] | None:
+        """Withheld files below a folder, relative to it (None: too many files to know).
+
+        `every`: also those that ripgrep skips (ignored by git, .git), as grep does.
+        """
         found, seen = [], 0
         top = self.cwd / folder
         for base, dirs, names in os.walk(top):
-            dirs[:] = [d for d in dirs if d != ".git" and not (d in PRUNED_DIRS and self._skipped(Path(base) / d))]
+            if time.monotonic() > self.stop:
+                return None
+            here = Path(os.path.normpath(base))
+            if not every:
+                dirs[:] = [d for d in dirs if d != ".git" and not self._skipped(here / d)]
             seen += len(names)
             if seen > MAX_WALK:
                 return None
-            found += [os.path.relpath(os.path.join(base, n), top) for n in names if self.file(os.path.join(base, n))]
+            found += [os.path.relpath(os.path.join(base, n), top) for n in names
+                      if self.file(os.path.join(base, n)) and (every or not self._skipped(here / n))]
         return found
 
 
@@ -472,16 +492,24 @@ def glob_extensions(pattern: str) -> set[str]:
     raise Refused(f"filter {pattern[:60]!r}: write *.ts or *.{{ts,md}}, and name the folder with path")
 
 
-def _search_error(w: Withheld, folders: list[str], only: list[set[str]]) -> str | None:
-    """A search in folders that could print lines of a withheld file (used when the search itself cannot be run)."""
+def _search_error(w: Withheld, folders: list[str], only: list[set[str]], every: bool = False) -> str | None:
+    """A search in folders that could print lines of a withheld file, whatever its pattern."""
     for folder in folders:
-        found = w.under(folder)
+        found = w.under(folder, every)
         if found is None:
             return "too many files below this folder: search in a narrower one"
         for f in found:
             if all(f.rpartition(".")[2].casefold() in exts for exts in only):  # `*.env` also selects `.env`
-                return f"this search could read {f!r}, withheld from reviewers; {HOW}"
+                return f"this search could read {f!r}, withheld from reviewers; {HOW}" + (", or use git grep" if every else "")
     return None
+
+
+def include_extensions(patterns: list[str]) -> list[set[str]]:
+    """grep reads the files of any --include; one that is not simple counts as no filter."""
+    try:
+        return [set().union(*map(glob_extensions, patterns))] if patterns else []
+    except Refused:
+        return []
 
 
 # --------------------------------------------------------------------------- #
@@ -542,6 +570,8 @@ def patch_error(cmd: Command, w: Withheld) -> str | None:
     if sub == "show" and any(object_type(w, a) in ("blob", "tree") for a in cmd.args):
         if cmd.options or cmd.cut or any(object_type(w, a) not in ("blob", "tree") for a in cmd.args):
             return "write git show <commit>:<path> alone, without option nor commit"
+        if w.data_rule and any(object_type(w, a) == "blob" for a in cmd.args):
+            return HISTORY
         return next(filter(None, (object_error(w, a, trees=True)[0] for a in cmd.args)), None)
     for arg in cmd.args:
         why, blob = object_error(w, arg)
@@ -551,6 +581,8 @@ def patch_error(cmd: Command, w: Withheld) -> str | None:
             return "compare a file with: git diff <commit> <commit> -- <path>"
     if cmd.has(*SUMMARY) and not cmd.has(*PATCH):
         return None
+    if w.data_rule:
+        return HISTORY
     listing = ["--name-only", "-z", "--no-color", "--no-ext-diff", "--no-renames", "--no-relative"]
     # -m: every file of a merge, not only those the merge itself changed
     listing += ["--format=", "-m"] if sub == "show" else [o[0] for o in cmd.options if o[0] in SIDES]
@@ -565,6 +597,8 @@ def patch_error(cmd: Command, w: Withheld) -> str | None:
     return None
 
 
+HISTORY = ("an audit is in progress: nobody looked for secrets in other versions of the files; "
+           "read the file itself, or git log --stat for the history")
 UNCLEAR = "the names of the files it would print cannot be read with certainty: narrow it to a folder"
 
 
@@ -586,11 +620,15 @@ def search_error(cmd: Command, w: Withheld, piped: bool) -> str | None:
     git = cmd.name == "git grep"
     commits = []
     if git:
+        if not given and not cmd.args:  # git reads what follows as commits, not as paths
+            return "write the pattern before --"
         for x in cmd.args if given else cmd.args[1:]:
             if kind := object_type(w, x):
                 if kind != "commit" or ":" in x:
                     return f"{x!r}: search in a commit with <commit> -- <folder>"
                 commits.append(x)
+        if w.data_rule and (commits or cmd.has("--cached")):
+            return HISTORY
     elif why := next(filter(None, (w.error(x) for x in places)), None):
         return why
     recursive = cmd.has("-r", "--recursive")
@@ -605,6 +643,8 @@ def search_error(cmd: Command, w: Withheld, piped: bool) -> str | None:
     if git:
         res = _run(w.cwd, cmd.words("--no-color", "--name-only", "-z", "--full-name"))
     else:
+        if cmd.name == "grep":  # the shell of the agent may have another grep: its answer is not foreseen
+            return _search_error(w, places or ["."], include_extensions(cmd.values("--include")), every=True)
         res = _run(w.cwd, cmd.words("--color=never", "-l", "--null"))
         if res is None:  # the shell of the agent may have it, not the guard
             return _search_error(w, places or ["."], [])
@@ -613,8 +653,10 @@ def search_error(cmd: Command, w: Withheld, piped: bool) -> str | None:
     for f in filter(None, res[1].split("\0")):
         if unclear(f) or (not git and not os.path.lexists(w.cwd / f)):
             return UNCLEAR
-        for c in commits:
-            f = f.removeprefix(f"{c}:")
+        if commits:  # git writes <commit>:<path>
+            f = next((f[len(c) + 1:] for c in commits if f.startswith(f"{c}:")), "")
+        if not f or (git and not commits and ":" in f and not os.path.lexists(w.root / f)):
+            return UNCLEAR
         if w.name(f) if git else w.error(f):
             return f"this search would print lines of {f!r}, withheld from reviewers; {HOW}"
     return None
@@ -627,8 +669,11 @@ def content_error(cmd: Command, w: Withheld, piped: bool) -> str | None:
         return patch_error(cmd, w)
     if cmd.name == "git blame":
         for x in cmd.args + cmd.paths:
-            if object_type(w, x) not in (None, "commit"):
+            kind = object_type(w, x)
+            if kind not in (None, "commit"):
                 return f"{x!r}: write git blame <commit> -- <path>"
+            if kind and w.data_rule:
+                return HISTORY
             if w.file(x):
                 return w.error(x)
         return None
@@ -697,6 +742,8 @@ def check_command(command: str, profile: dict, cwd: Path | None = None) -> tuple
     cwd = (cwd or Path.cwd()).resolve()
     try:
         segments = lex(command.strip())
+        if len(segments) > MAX_SEGMENTS:
+            raise Refused("too many commands in one line")
         for words in segments:
             line = " ".join(w.text for w in words)
             if pat := next((p for p in profile.get("shell_deny", []) if fnmatch.fnmatchcase(line, p)), None):
@@ -706,6 +753,8 @@ def check_command(command: str, profile: dict, cwd: Path | None = None) -> tuple
         for n, cmd in enumerate(commands):
             if why := content_error(cmd, withheld, piped=n > 0):
                 raise Refused(why)
+            if time.monotonic() > withheld.stop:
+                raise Refused("too long to check: write a simpler command, in a folder")
     except Refused as why:
         return False, str(why)
     return True, "allowed"
@@ -733,6 +782,22 @@ def decide(event: dict, profile: dict) -> tuple[bool, str]:
         if why:
             return False, why
     return True, "allowed"
+
+
+# Options that say that the user agreed. The main agent writes them: the coding tool asks the user again.
+_AGREEMENTS = re.compile(r"--(trusted-by-user|include-data|include-flagged|trust-config)\b")
+
+
+def agreement_question(event: dict) -> str | None:
+    """Answer of the hook that makes Claude Code ask the user (main agent, plugin only)."""
+    tool_input = event.get("tool_input")
+    command = str(tool_input.get("command") or "") if isinstance(tool_input, dict) else ""
+    found = sorted(set(m.group(0) for m in _AGREEMENTS.finditer(command)))
+    if event.get("tool_name") not in SHELL_TOOLS or not found:
+        return None
+    return json.dumps({"hookSpecificOutput": {
+        "hookEventName": "PreToolUse", "permissionDecision": "ask",
+        "permissionDecisionReason": f"agent-platform: {', '.join(found)} says that you agreed. Confirm only if you did."}})
 
 
 def review_agent_ids() -> set[str]:
@@ -769,6 +834,8 @@ def main(argv=None) -> int:
         if args.only_review_agents:
             agent_type = str(event.get("agent_type") or "")
             if agent_type not in review_agent_ids():
+                if question := agreement_question(event):
+                    print(question)
                 return 0
             name = profile_for(agent_type)
         profile = load_profile(args.root, name)

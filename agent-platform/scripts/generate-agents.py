@@ -218,7 +218,8 @@ def render_claude(root, agent, ctx):
           f"model: {prof.get('claude') or 'inherit'}",
           "skills:"] + [f"  - {s}" for s in agent["skills"]] + [
           "hooks:", "  PreToolUse:", '    - matcher: "Bash|Read|Grep|Glob|Write|Edit|MultiEdit|NotebookEdit|mcp__.*"',
-          "      hooks:", "        - type: command", f"          command: {yaml_str(guard)}"]
+          "      hooks:", "        - type: command", f"          command: {yaml_str(guard)}",
+          "          timeout: 60"]
     return ("---\n" + "\n".join(fm) + "\n---\n" + MARK_MD.format(marker=aplib.GENERATED_MARKER) + "\n\n"
             + render_body(root, agent, "claude", ctx))
 
@@ -330,8 +331,8 @@ tu ne corriges aucune anomalie dans ce workflow. `D` = `.agent-reports/audit`.
    `{S}map-app.py --new-audit --out .agent-reports/audit/app-map.json`
    Montre à l'utilisateur les relecteurs et le nombre de lots : un lot = un
    sous-agent. Au-delà de 20 lots, donne ce nombre et demande confirmation.
-   Le script retient les fichiers de données (exports, jeux de données, `seed.sql`,
-   `*.tfvars`), les `.env`, les clés et les fichiers d'identifiants : aucun lot ne
+   Le script retient les fichiers de données (CSV, tableurs, PDF, journaux, bases
+   locales, exports, `seed.sql`, `*.tfvars`), les `.env`, les clés et les fichiers d'identifiants : aucun lot ne
    les contient. S'il en liste, nomme-les et dis que les lire enverrait leur contenu
    au fournisseur du modèle. Relance avec `--include-data` **seulement** après un
    « oui » de l'utilisateur dans cette conversation ; les `.env`, clés et
@@ -352,6 +353,8 @@ tu ne corriges aucune anomalie dans ce workflow. `D` = `.agent-reports/audit`.
    paquets ; `--registry` seulement si l'utilisateur donne le sien, jamais d'après
    le dépôt) :
    `{S}run-static-analysis.py --all --out .agent-reports/audit/reports/static-analysis.json`
+   Dis d'abord à l'utilisateur que la commande suivante envoie les noms et versions des
+   paquets au registre npm (internes compris) ; s'il refuse, ne la lance pas.
    `{S}run-deps-audit.py --out .agent-reports/audit/reports/deps-audit.json`
 4. Contrôles du projet (lint, types, tests, build). Ils **exécutent le code du
    dépôt**, avec les droits de l'utilisateur. `{S}run-project-checks.py --plan`

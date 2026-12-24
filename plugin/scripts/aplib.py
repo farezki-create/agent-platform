@@ -708,7 +708,7 @@ DATA_EXT = {".tfvars", ".csv", ".tsv", ".jsonl", ".ndjson", ".dump", ".ldif", ".
             ".sqlite", ".sqlite3", ".db", ".db3", ".mdb", ".accdb", ".parquet", ".avro", ".eml", ".mbox", ".msg", ".vcf",
             ".pdf", ".doc", ".docx", ".odt", ".rtf", ".ppt", ".pptx"}
 _PACKED = re.compile(r"(?i)(\.(bak|old|orig|save|backup|swp|gz|bz2|xz|zst)|~)+$")
-_LOG = re.compile(r"(?i)\.log([._-][\d-]+)*$")  # app.log.1, app.log.2026-01-31
+_LOG = re.compile(r"(?i)\.log(?:[._-]\d+)*$")  # app.log.1, app.log.2026-01-31
 _DATA_PATH = re.compile(r"(?i)(^|/)(data|datasets?|seeds?|dumps?|exports?|backups?)/|(^|[/._-])(seeds?|dump|export|backup)([._-][^/]*)?$")
 DATA_MIN_BYTES = 200_000  # a JSON or XML file this large is data, wherever it is
 

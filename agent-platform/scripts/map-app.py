@@ -240,7 +240,7 @@ def is_generated(text: str, markers: list[str]) -> bool:
 
 def scan(root: Path, policy: dict, ai_globs: list[str] | None = None,
          include_data: bool = False, secrets: SecretPatterns | None = None,
-         accepted: frozenset = frozenset()) -> tuple[list[dict], list[dict]]:
+         accepted: dict | None = None) -> tuple[list[dict], list[dict]]:
     """(auditable files with their text, excluded files with the reason).
 
     An excluded file that is source code, configuration, SQL or
@@ -251,7 +251,7 @@ def scan(root: Path, policy: dict, ai_globs: list[str] | None = None,
     credentials files (never). They are looked for first: a file of an
     excluded folder is not in a lot, but a reviewer could open it.
     `secret_lines`: lines where a secret may be written; the files that the
-    user `accepted` by their name are read all the same.
+    user `accepted` (keys) are treated as the others, and marked True there.
     """
     exc = policy["exclude"]
     max_bytes = int(exc.get("max_file_bytes", 400_000))
@@ -292,7 +292,10 @@ def scan(root: Path, policy: dict, ai_globs: list[str] | None = None,
             exclude(rel, "holds a private key: only the secret scan reads it", given, withheld=True)
             continue
         text = None if kind == "asset" or size > MAX_SCANNED else read_text(path)
-        if text is not None and secrets and rel not in accepted and (lines := secrets.lines(rel, text)):
+        lines = secrets.lines(rel, text) if text is not None and secrets else []
+        if lines and accepted is not None and rel in accepted:
+            accepted[rel] = True
+        elif lines:
             exclude(rel, "possible secret, not given to a model without the user's agreement", given, withheld=True)
             excluded[-1]["secret_lines"] = lines[:20]
             continue
@@ -639,6 +642,10 @@ def inventory(files: list[dict], excluded: list[dict], deps: set[str]) -> dict:
 
 
 # --------------------------------------------------------------------------- #
+class NotFlagged(ValueError):
+    """An agreement was given for a file that does not wait for one."""
+
+
 def build(root: Path, live: bool = False, commit: str | None = None, include_data: bool = False,
           include_flagged: list[str] | None = None) -> dict:
     commit = aplib.commit_sha(root, commit or "HEAD")
@@ -648,9 +655,12 @@ def build(root: Path, live: bool = False, commit: str | None = None, include_dat
     known = {a["id"] for a in aplib.agents_for(aplib.load_yaml(paths["agents_registry"]), "audit")}
     ai = review_policy["routing"].get("conditional", {}).get("ai-llm-reviewer", {})
     secrets = SecretPatterns(aplib.load_yaml(aplib.PLATFORM_DIR / "policies/security-policy.yaml"))
+    asked = dict.fromkeys(include_flagged or [], False)
     files, excluded = scan(root, policy, ai.get("paths", []) + ai.get("uncertain_paths", []), include_data,
-                           secrets, frozenset(include_flagged or []))
-    accepted = [f["path"] for f in files if f["path"] in set(include_flagged or []) and secrets.lines(f["path"], f["text"])]
+                           secrets, asked)
+    if unknown := sorted(p for p, flagged in asked.items() if not flagged):
+        raise NotFlagged(", ".join(unknown))
+    accepted = [f["path"] for f in files if f["path"] in asked]  # the others are not in a lot: documentation, vendored...
     deps = dependency_names(files)
     for f in files:  # a dependency declared in a manifest counts as an import by that manifest
         f["imports"] = deps if MANIFESTS.search(f["path"]) else imports_of(f["text"])
@@ -781,7 +791,7 @@ def to_markdown(m: dict) -> str:
 
 
 def main(argv=None) -> int:
-    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap = argparse.ArgumentParser(allow_abbrev=False, description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--root", type=Path, default=None, help="repository root (default: auto)")
     ap.add_argument("--live", action="store_true", help="also require the production reviewer (/audit live)")
     ap.add_argument("--commit", help="commit SHA to record (default: HEAD)")
@@ -817,8 +827,8 @@ def main(argv=None) -> int:
     except UnknownAgent as exc:
         print(f"map-app: the audit policy names an unknown reviewer: {exc}", file=sys.stderr)
         return 3
-    if unknown := sorted(set(args.include_flagged) - set(result["flagged_included"])):
-        print(f"map-app: --include-flagged names a file that is not waiting for an agreement: {', '.join(unknown)}", file=sys.stderr)
+    except NotFlagged as exc:
+        print(f"map-app: --include-flagged names a file that is not waiting for an agreement: {exc}", file=sys.stderr)
         return 3
     result["started_at"] = dt.datetime.now(dt.timezone.utc).strftime("%Y-%m-%dT%H%M%SZ")  # identifies this audit
     text = aplib.dump_json(result)

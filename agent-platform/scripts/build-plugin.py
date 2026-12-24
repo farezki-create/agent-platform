@@ -115,7 +115,7 @@ def build_outputs(root: Path) -> dict[str, str]:
 
     guard = 'python3 "${CLAUDE_PLUGIN_ROOT}/scripts/guard-readonly.py" --only-review-agents'
     out[f"{P}/hooks/hooks.json"] = json.dumps({"hooks": {"PreToolUse": [
-        {"matcher": GUARDED_TOOLS, "hooks": [{"type": "command", "command": guard}]}]}},
+        {"matcher": GUARDED_TOOLS, "hooks": [{"type": "command", "command": guard, "timeout": 60}]}]}},
         indent=2) + "\n"
 
     platform = root / "agent-platform"
