@@ -621,7 +621,9 @@ TEST_GLOBS = ["**/*.test.*", "**/*.spec.*", "**/__tests__/**", "tests/**", "**/t
 _TEST_CLASS = re.compile(r"(^|/|[a-z0-9_])Tests?\.(java|kt|cs|scala|php)$")  # case matters: Latest.java is not a test
 
 
-_EXAMPLE = re.compile(r"example|sample|template|dist|defaults")
+# .env.example, credentials.sample.json, example.env: the marker is a whole part of the name, at its end or before
+# the last extension. Not .env.distant, nor template-prod.key.
+_EXAMPLE = re.compile(r"(^|[._-])(examples?|samples?|template|dist|defaults)(\.[a-z0-9]+)?$")
 _ENV_NAME = re.compile(r"\.env(rc)?(\.|$)|.+\.env$|.+\.env\.(?!.*(ts|tsx|js|jsx|mjs|cjs|py|rb|go|php|sh|md|vue)$)")
 _SECRET_NAME = re.compile(
     r".+\.(pem|key|p12|pfx|jks|keystore|ppk|kdbx)$|id_(rsa|dsa|ecdsa|ed25519)$|\.(netrc|pypirc|pgpass|htpasswd)$"

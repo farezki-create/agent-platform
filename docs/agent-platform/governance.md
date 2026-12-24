@@ -29,10 +29,16 @@ lit ni dans quel pays : c'est à vous de le vérifier avant de lancer `live`.
 **Outils des relecteurs** : lecture seule (git, recherche, `jq`). Les analyseurs
 (Semgrep, Trivy, SQLFluff, Checkov…) chargent la configuration du dépôt analysé ou
 vont sur le réseau : l'agent principal les lance avec `run-static-analysis.py`, les
-relecteurs lisent son rapport. `guard-readonly.py` refuse aussi les options qui
-écrivent un fichier ou lancent un programme (`git grep -O`, `rg --pre`, `sort -o`…),
-la lecture des `.env`, clés et données retenues, et les connecteurs MCP. Il agit au
-mieux : il ne remplace pas le retrait des secrets du dépôt.
+relecteurs lisent son rapport. `guard-readonly.py` fonctionne par liste fermée :
+une commande passe seulement si elle est faite de mots simples (ni variable, ni `~`,
+ni substitution) et si chacune de ses options figure dans `shell_options`
+(`permissions-policy.yaml`). Il refuse aussi les fichiers hors du dépôt, les `.env`,
+clés et données retenues, et les connecteurs MCP. Pour une recherche ou un patch, il
+relance la même commande limitée aux noms de fichiers et regarde ceux qui seraient
+affichés. Une commande inoffensive peut donc être refusée : le relecteur la réécrit.
+Limites : une valeur recopiée dans un fichier au nom ordinaire n'est pas reconnue, et
+un compte ou une liste de fichiers trouvés renseigne un peu sur un fichier retenu. Il
+ne remplace pas le retrait des secrets du dépôt.
 Avec Codex, Cursor, Copilot ou OpenCode, les sous-agents peuvent hériter des
 connecteurs de la session : débranchez ceux de production après la collecte de
 `/audit live`, avant de lancer les relecteurs.

@@ -18,6 +18,13 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import aplib  # noqa: E402
 
 ID_RX = re.compile(r"^[a-z0-9]+(-[a-z0-9]+)*$")
+# Options that must not enter the closed list of the read-only guard.
+NEVER_ALLOWED = {"--output", "--ext-diff", "--textconv", "--no-index", "--open-files-in-pager", "--pre", "--hostname-bin", "--file",
+                 "--from-file", "--files0-from", "--contents", "--compress-program", "--search-zip", "--rawfile", "--slurpfile",
+                 "--out", "--markdown-out", "--changes-json", "-delete", "-exec", "-execdir", "-ok", "-okdir", "-fprint", "-fprint0",
+                 "-fprintf", "-fls", "-O"}
+NEVER_ALLOWED_FOR = {"sort": {"-o", "-T"}, "grep": {"-f"}, "git grep": {"-f"}, "rg": {"-f", "-z", "--passthru"}, "jq": {"-f", "-L"},
+                     "git status": {"-v"}, "git diff": {"-C"}, "git log": {"-C"}, "git show": {"-C"}, "tail": {"-f", "-F"}}
 MANDATORY = {"code-reviewer", "security-reviewer"}
 MODES = {"review", "audit"}
 
@@ -112,6 +119,15 @@ def check_policies(root: Path, reg: dict, r: Report) -> None:
     for needed in ("git push*", "git commit*", "terraform apply*", "terraform destroy*"):
         if needed not in rev.get("shell_deny", []):
             r.err(f"permissions-policy: reviewer shell_deny must contain '{needed}'")
+    # the closed list of the guard and the patterns of the other harnesses name the same commands
+    options = rev.get("shell_options") or {}
+    allowed = {c.rstrip("*").strip() for c in rev.get("shell_allow", [])}
+    if set(options) != allowed:
+        r.err(f"permissions-policy: shell_options and shell_allow differ: {sorted(set(options) ^ allowed)}")
+    for command, spec in options.items():
+        listed = {o.split("=")[0].rstrip("?") for o in str((spec or {}).get("options", "")).split()}
+        if bad := listed & (NEVER_ALLOWED | NEVER_ALLOWED_FOR.get(command, set())):
+            r.err(f"permissions-policy: {command}: {sorted(bad)} writes a file, runs a program or reads an unnamed file")
 
 
 def check_audit_policy(root: Path, reg: dict, r: Report) -> None:
@@ -166,9 +182,9 @@ def check_audit_policy(root: Path, reg: dict, r: Report) -> None:
         for q in cfg.get("sql", []):
             for e in aplib.readonly_sql_errors(q["sql"], pol["live"]):
                 r.err(f"audit-policy: live query {q['id']} ({source}): {e}")
-            tpl = q.get("finding")
-            if tpl and (tpl["severity"] not in aplib.SEVERITIES or tpl["category"] not in categories):
-                r.err(f"audit-policy: live query {q['id']}: invalid finding severity or category")
+            for tpl in q.get("findings") or ([q["finding"]] if "finding" in q else []):
+                if tpl["severity"] not in aplib.SEVERITIES or tpl["category"] not in categories:
+                    r.err(f"audit-policy: live query {q['id']}: invalid finding severity or category")
 
 
 def check_skills(root: Path, r: Report) -> None:

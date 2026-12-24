@@ -32,6 +32,7 @@ from __future__ import annotations
 
 import argparse
 import datetime as dt
+import http.client
 import ipaddress
 import json
 import re
@@ -54,7 +55,7 @@ def load_policy() -> tuple[dict, dict]:
 
 
 def operations(policy: dict, sources: list[str] | None = None) -> list[dict]:
-    """Flat list of every allowed operation: {id, source, kind, what, sql?, finding?}."""
+    """Flat list of every allowed operation: {id, source, kind, what, sql?, findings?}."""
     out = []
     for source, cfg in policy["live"]["sources"].items():
         if sources is not None and source not in sources:
@@ -64,7 +65,8 @@ def operations(policy: dict, sources: list[str] | None = None) -> list[dict]:
                         "what": op["what"], "logs": bool(op.get("logs"))})
         for q in cfg.get("sql", []):
             out.append({"id": q["id"], "source": source, "kind": "sql", "what": q["what"], "sql": q["sql"],
-                        "logs": bool(q.get("logs")), "finding": q.get("finding"), "limits": q.get("limits", [])})
+                        "logs": bool(q.get("logs")), "findings": q.get("findings") or ([q["finding"]] if "finding" in q else []),
+                        "limits": q.get("limits", [])})
     return out
 
 
@@ -143,8 +145,42 @@ def check_address(url: str, confirmed_host: str, allow_private: bool = False) ->
         raise ProbeRefused(f"{host} is a private or local address (use --allow-private if the user asked for it)")
 
 
-def _get(url: str, timeout: int):
-    opener = urllib.request.build_opener(_NoRedirect())
+def _connect_public(address, timeout=None, source_address=None):
+    """Connect to the very address that was checked: a second resolution of the name could answer another one."""
+    host, port = address
+    error: OSError | None = None
+    for *_, target in socket.getaddrinfo(host, port, type=socket.SOCK_STREAM):
+        if not ipaddress.ip_address(target[0].split("%")[0]).is_global:
+            raise ProbeRefused(f"{host} is a private or local address (use --allow-private if the user asked for it)")
+        try:
+            return socket.create_connection(target[:2], timeout, source_address)
+        except OSError as exc:
+            error = exc
+    raise error or OSError(f"{host} cannot be resolved")
+
+
+def _public_only(cls):
+    class Connection(cls):
+        def __init__(self, *args, **kwargs):
+            super().__init__(*args, **kwargs)
+            self._create_connection = _connect_public
+    return Connection
+
+
+class _PublicHTTP(urllib.request.HTTPHandler):
+    def http_open(self, req):
+        return self.do_open(_public_only(http.client.HTTPConnection), req)
+
+
+class _PublicHTTPS(urllib.request.HTTPSHandler):
+    def https_open(self, req):
+        return self.do_open(_public_only(http.client.HTTPSConnection), req, context=self._context)
+
+
+def _get(url: str, timeout: int, allow_private: bool = False):
+    # through a proxy, the proxy resolves the name and is itself often a local address
+    direct = not urllib.request.getproxies().get(urllib.parse.urlsplit(url).scheme) or urllib.request.proxy_bypass(_host(url))
+    opener = urllib.request.build_opener(_NoRedirect(), *([_PublicHTTP, _PublicHTTPS] if direct and not allow_private else []))
     req = urllib.request.Request(url, headers={"User-Agent": "agent-platform-audit"}, method="GET")
     try:
         resp = opener.open(req, timeout=timeout)
@@ -158,7 +194,7 @@ def _follow(url: str, confirmed_host: str, allow_private: bool, timeout: int):
     """(status, final address, headers) after at most MAX_HOPS redirects inside the confirmed site."""
     for _ in range(MAX_HOPS + 1):
         check_address(url, confirmed_host, allow_private)
-        status, headers = _get(url, timeout)
+        status, headers = _get(url, timeout, allow_private)
         location = headers.get("Location")
         if status not in (301, 302, 303, 307, 308) or not location:
             return status, url, headers
@@ -261,26 +297,26 @@ def _bool(value):
 
 def row_findings(op: dict, rows: list, limit: int) -> tuple[list[dict], int, str | None]:
     """(findings, number of matching rows, error). A row without an expected column is an error, not a "no"."""
-    tpl = op.get("finding")
-    where = (tpl or {}).get("where") or {}
-    needed = set(where) | set(re.findall(r"\{(\w+)\}", tpl["title"] if tpl else ""))
+    templates = op.get("findings") or []
+    needed = {c for t in templates for c in (*(t.get("where") or {}), *re.findall(r"\{(\w+)\}", t["title"]))}
     out, matching = [], 0
     for n, row in enumerate(rows, start=1):
         if not isinstance(row, dict):
             return [], 0, f"row {n} is not an object"
         if missing := sorted(needed - set(row)):
             return [], 0, f"row {n}: missing column(s) {', '.join(missing)}"
+        tpl = None
+        for t in templates:  # the first that fits
+            hit = True
+            for key, expected in (t.get("where") or {}).items():
+                value = row[key]
+                if isinstance(expected, bool):
+                    value = _bool(value)
+                    if not isinstance(value, bool):
+                        return [], 0, f"row {n}: column {key} is not a boolean"
+                hit = hit and value == expected
+            tpl = tpl or (t if hit else None)
         if not tpl:
-            continue
-        hit = True
-        for key, expected in where.items():
-            value = row[key]
-            if isinstance(expected, bool):
-                value = _bool(value)
-                if not isinstance(value, bool):
-                    return [], 0, f"row {n}: column {key} is not a boolean"
-            hit = hit and value == expected
-        if not hit:
             continue
         matching += 1
         if len(out) >= limit:
@@ -299,17 +335,32 @@ def row_findings(op: dict, rows: list, limit: int) -> tuple[list[dict], int, str
 
 _SQL_VALUES = re.compile(r'(?P<name>"(?:[^"]|"")*(?:"|\Z))'
                          r"|(?P<number>(?<![\w$.])\d+(?:\.\d+)?(?:[eE][+-]?\d+)?\b)"
-                         r"|/\*.*?(?:\*/|\Z)|--[^\n]*|\b[eE]'(?:[^'\\]|\\.|'')*(?:'|\Z)"
+                         r"|/\*|--[^\n]*|\b[eE]'(?:[^'\\]|\\.|'')*(?:'|\Z)"
                          r"|'(?:[^']|'')*(?:'|\Z)|\$(?P<tag>[A-Za-z_]\w*)?\$.*?(?:\$(?P=tag)\$|\Z)", re.S)
+
+
+_COMMENT_MARK = re.compile(r"/\*|\*/")
 
 
 def without_values(sql: str) -> str:
     """SQL text without comments nor literals: pg_stat_statements keeps the first in full, sometimes the second."""
-    def repl(m: re.Match) -> str:
-        if m.group("name"):
-            return m.group(0)
-        return "?" if m.group("number") else " " if m.group(0).startswith(("/*", "--")) else "'?'"
-    return _SQL_VALUES.sub(repl, sql)
+    out, pos = [], 0
+    while m := _SQL_VALUES.search(sql, pos):
+        out.append(sql[pos:m.start()])
+        pos = m.end()
+        if m.group(0) == "/*":  # PostgreSQL comments nest
+            depth = 1
+            while depth and (mark := _COMMENT_MARK.search(sql, pos)):
+                depth += 1 if mark.group(0) == "/*" else -1
+                pos = mark.end()
+            if depth:
+                pos = len(sql)
+            out.append(" ")
+        elif m.group("name"):
+            out.append(m.group(0))
+        else:
+            out.append("?" if m.group("number") else " " if m.group(0).startswith("--") else "'?'")
+    return "".join(out) + sql[pos:]
 
 
 # In a policy, `token = column` compares names: only a quoted value may be a secret.

@@ -187,7 +187,8 @@ def run_external(root: Path, changed: list[str], tmp: Path,
                                  "severity": sev.get(r.get("extra", {}).get("severity"), "MEDIUM"),
                                  "category": "security", "title": f"Semgrep: {r.get('check_id', '')[-120:]}",
                                  "file": (r.get("path") or "").removeprefix("./") or None, "line": r.get("start", {}).get("line"),
-                                 "evidence": (r.get("extra", {}).get("lines") or "see semgrep output")[:500],
+                                 # never the lines of code: they may be those of a key or data file
+                                 "evidence": "semgrep: rule matched at this line (read the file for the code)",
                                  "impact": (r.get("extra", {}).get("message") or "")[:500] or "See rule.",
                                  "recommendation": "Apply the fix suggested by the rule or justify a false positive.",
                                  "confidence": "MEDIUM", "finding_type": "POTENTIAL", "blocking": False, "tool": "semgrep"})
@@ -346,6 +347,10 @@ def main(argv=None) -> int:
         findings += ext_f
         checks += ext_c
         limitations += ext_l
+    # the reviewers read this report: what the tools quote is cleaned like production evidence
+    patterns = aplib.scrub_patterns(sec_policy)
+    for item, keys in [(f, ("evidence", "impact", "title", "recommendation")) for f in findings] + [(c, ("details",)) for c in checks]:
+        item.update({k: aplib.scrub(item[k], patterns) for k in keys if item.get(k)})
     for i, f in enumerate(findings, start=1):
         f["id"] = f"SAST-{i:03d}"
     blocking = any(f["blocking"] or f["severity"] in ("CRITICAL", "HIGH") for f in findings)

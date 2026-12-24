@@ -44,10 +44,11 @@ import aplib  # noqa: E402
 
 UNKNOWN = "inconnu"
 CONTEXT = {"platform_version": "version de la plateforme", "policy_version": "politique d'audit",
-           "harness": "outil", "model": "modèle"}
+           "harness": "outil", "model": "modèle", "scanners": "analyseurs lancés", "data": "fichiers de données"}
 # Mandatory check -> deterministic report that runs it. A reviewer cannot declare it done.
 CHECK_OWNER = {"secret-scan": "static-analysis"}
 TIER0 = ["static-analysis", "deps-audit", "project-checks", "live-evidence"]
+SCANNERS = {"gitleaks", "semgrep", "trivy", "npm"}  # their absence changes the notes, not the application
 EFFORT_RANK = {"S": 0, "M": 1, "L": 2, None: 3}
 CONFIDENCE_RANK = {"HIGH": 0, "MEDIUM": 1, "LOW": 2}
 BUCKET = {"CRITICAL": "NOW", "HIGH": "NOW", "MEDIUM": "NEXT", "LOW": "LATER", "INFO": "LATER"}
@@ -110,6 +111,16 @@ def merge_into(cur: dict, other: dict) -> None:
     cur["merged"] = cur["merged"] + [detail_other] + other["merged"]
     # an exception covers one exact finding: never extend it to a duplicate
     cur["excepted"] = cur["excepted"] and other["excepted"]
+
+
+_PACKAGE = {"static-analysis": re.compile(r"^\S+ in (\S+) "), "deps-audit": re.compile(r"^Vulnerable dependency (\S+) \(")}
+
+
+def vulnerable_package(source: str, f: dict) -> tuple | None:
+    """(file, package) of a finding of a dependency scanner (titles written by our own scripts)."""
+    rx = _PACKAGE.get(source)
+    m = rx.match(f["title"]) if rx and f["category"] == "supply-chain" else None
+    return (f["file"], m.group(1)) if m else None
 
 
 def apply_groups(findings: list[dict], groups, notes: list[dict]) -> list[dict]:
@@ -251,8 +262,15 @@ def evaluate(audit_dir: Path, app_map: dict, policy: dict, review_policy: dict, 
             reasons.append(f"contrôle obligatoire « {name} » non exécuté")
     checks_out.sort(key=lambda c: (c["name"], c["source"]))
 
+    ran = {c["tool"] for source, rep in valid if source in TIER0 for c in rep["checks_executed"]
+           if c.get("tool") in SCANNERS and c["status"] in ("PASSED", "FAILED")}
+    context = {**context, "scanners": ", ".join(sorted(ran))[:80] or "aucun",
+               "data": "transmis avec accord" if app_map.get("data_included") else "non transmis"}
+
     # ---------------- findings: merge, deduplicate --------------------------
     merged: dict[str, dict] = {}
+    packages: dict[tuple, dict] = {}
+    unique: list[dict] = []
     by_place: dict[tuple, list[dict]] = {}
     for source, rep in valid:
         for f in rep["findings"]:
@@ -270,12 +288,19 @@ def evaluate(audit_dir: Path, app_map: dict, policy: dict, review_policy: dict, 
             # same place, same category, another reviewer: the same defect. The same reviewer
             # reporting two findings on one line means two defects.
             same = merged.get(fp) or next((m for m in here if not reviewers_of(m) & reviewers_of(new)), None)
+            # one vulnerable package is one defect, whatever the number of scanners and of advisories
+            package = vulnerable_package(source, f)
+            if package:
+                same = same or packages.get(package)
             if same is None:
-                merged[fp] = new
+                same = new
+                unique.append(new)
                 here.append(new)
-            else:
+            elif same is not new:
                 merge_into(same, new)
-    unique = list(merged.values())
+            merged[fp] = same  # also when absorbed: another lot may report it again
+            if package:
+                packages[package] = same
     dup_path = audit_dir / "duplicates.json"
     if dup_path.exists():
         try:

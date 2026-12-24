@@ -50,7 +50,7 @@ Revue du code qui utilise des modèles d'IA (LLM, vision, transcription, embeddi
 14. Transparence : interface conversationnelle ou contenu généré sans indication à l'utilisateur qu'il s'agit d'une IA → MEDIUM.
 15. Chaîne d'approvisionnement (LLM03, LLM04) : modèle ou jeu de données téléchargé sans version ou empreinte épinglée, `trust_remote_code=True`, chargement `pickle`/`torch.load` de sources non vérifiées → HIGH.
 16. AI Act : un usage qui pourrait relever du haut risque (aide à la décision médicale, dispositif médical, triage, accès à des services essentiels) donne une anomalie INFO « analyse réglementaire humaine requise », avec les preuves techniques relevées (journalisation, supervision humaine, documentation). Ne jamais écrire « conforme » ou « non conforme ».
-17. Outils si installés, en lecture seule et sans appel réseau : Semgrep avec des règles LLM locales ; sinon recherche Grep des motifs ci-dessus. Les tests qui appellent un modèle (scans d'attaque, évaluations Giskard ou garak) ne sont jamais lancés pendant la revue : `SKIPPED`, à prévoir en CI dédiée.
+17. Outils : lire les résultats de Semgrep dans `static-analysis.json` s'ils y sont, ne jamais relancer un analyseur ; rechercher avec Grep les motifs ci-dessus. Les tests qui appellent un modèle (scans d'attaque, évaluations Giskard ou garak) ne sont jamais lancés pendant la revue : `SKIPPED`, à prévoir en CI dédiée.
 
 ## Checklist
 
@@ -70,7 +70,7 @@ Revue du code qui utilise des modèles d'IA (LLM, vision, transcription, embeddi
 ## Outils autorisés
 
 - Read, Grep, Glob, git en lecture.
-- Semgrep si installé, avec des règles locales, sans envoi de code ni appel réseau.
+- Résultats de Semgrep : dans `static-analysis.json`, produit par l'agent principal.
 
 ## Contraintes
 

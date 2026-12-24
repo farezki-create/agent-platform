@@ -357,23 +357,32 @@ live:
       sql:
         - id: sql-collector-role
           what: "Droits du rôle qui collecte : sans eux, certaines réponses sont vides ou masquées sans erreur."
-          sql: "select r.rolname as role, (r.rolsuper or r.rolbypassrls) as bypasses_rls, (r.rolsuper or pg_has_role(r.oid, 'pg_read_all_stats', 'MEMBER')) as reads_all_stats from pg_roles r where r.rolname = current_user"
+          sql: "select r.rolname as role, (r.rolsuper or r.rolbypassrls) as bypasses_rls, (r.rolsuper or pg_has_role(r.oid, 'pg_read_all_stats', 'USAGE')) as reads_all_stats from pg_roles r where r.rolname = current_user"
           limits:
             - {when: {bypasses_rls: false}, text: "le rôle qui collecte est soumis à la RLS ; une liste de buckets vide ne prouve pas qu'il n'y en a aucun."}
             - {when: {reads_all_stats: false}, text: "le rôle qui collecte ne lit pas toutes les statistiques ; des requêtes lentes peuvent manquer."}
         - id: sql-rls-disabled-tables
-          what: "Tables du schéma public sans Row Level Security ; `exposed` : un rôle de l'API (anon, authenticated) y a accès ; `from_extension` : la table appartient à une extension."
-          sql: "select n.nspname as schema, c.relname as table_name, exists (select 1 from pg_roles r where r.rolname in ('anon', 'authenticated') and has_schema_privilege(r.oid, n.oid, 'USAGE') and (has_table_privilege(r.oid, c.oid, 'SELECT, INSERT, UPDATE, DELETE') or has_any_column_privilege(r.oid, c.oid, 'SELECT, INSERT, UPDATE'))) as exposed, exists (select 1 from pg_depend d where d.classid = 'pg_class'::regclass and d.objid = c.oid and d.deptype = 'e') as from_extension from pg_class c join pg_namespace n on n.oid = c.relnamespace where c.relkind in ('r', 'p') and n.nspname = 'public' and not c.relrowsecurity order by 1, 2"
-          finding:
-            where: {exposed: true, from_extension: false}
-            severity: CRITICAL
-            category: security
-            finding_type: CONFIRMED
-            title: "Table {schema}.{table_name} sans Row Level Security en production"
-            impact: "Les rôles de l'API ont accès à cette table et rien ne filtre les lignes : une personne disposant de la clé publique, ou un simple compte, peut lire ou modifier les données de tous."
-            recommendation: "Activer RLS sur la table et écrire des politiques limitant l'accès au propriétaire ou à l'organisation."
-            cwe: CWE-862
-            effort: M
+          what: "Tables du schéma public sans Row Level Security ; `exposed` : un rôle de l'API (anon, authenticated) y a accès ; `writable` : il peut y écrire ; `from_extension` : la table appartient à une extension."
+          sql: "select n.nspname as schema, c.relname as table_name, exists (select 1 from pg_roles r where r.rolname in ('anon', 'authenticated') and has_schema_privilege(r.oid, n.oid, 'USAGE') and (has_table_privilege(r.oid, c.oid, 'SELECT, INSERT, UPDATE, DELETE') or has_any_column_privilege(r.oid, c.oid, 'SELECT, INSERT, UPDATE'))) as exposed, exists (select 1 from pg_roles r where r.rolname in ('anon', 'authenticated') and has_schema_privilege(r.oid, n.oid, 'USAGE') and (has_table_privilege(r.oid, c.oid, 'INSERT, UPDATE, DELETE') or has_any_column_privilege(r.oid, c.oid, 'INSERT, UPDATE'))) as writable, exists (select 1 from pg_depend d where d.classid = 'pg_class'::regclass and d.objid = c.oid and d.deptype = 'e') as from_extension from pg_class c join pg_namespace n on n.oid = c.relnamespace where c.relkind in ('r', 'p') and n.nspname = 'public' and not c.relrowsecurity order by 1, 2"
+          findings:
+            - where: {writable: true, from_extension: false}
+              severity: CRITICAL
+              category: security
+              finding_type: CONFIRMED
+              title: "Table {schema}.{table_name} sans Row Level Security en production"
+              impact: "Les rôles de l'API peuvent écrire dans cette table et rien ne filtre les lignes : une personne disposant de la clé publique, ou un simple compte, peut modifier les données de tous."
+              recommendation: "Activer RLS sur la table et écrire des politiques limitant l'accès au propriétaire ou à l'organisation."
+              cwe: CWE-862
+              effort: M
+            - where: {exposed: true, writable: false, from_extension: false}
+              severity: HIGH
+              category: security
+              finding_type: POTENTIAL
+              title: "Table {schema}.{table_name} lisible par l'API sans Row Level Security"
+              impact: "Les rôles de l'API peuvent lire toutes les lignes, sans pouvoir les modifier. Normal pour une table de référence publique ; une fuite si elle contient des données d'utilisateurs."
+              recommendation: "Vérifier que toutes les colonnes sont publiques ; sinon activer RLS et écrire une politique de lecture."
+              cwe: CWE-862
+              effort: S
         - id: sql-views-without-rls
           what: "Vues, vues matérialisées et tables externes du schéma public ; `bypasses_rls` : un rôle de l'API y a accès et la RLS des tables sources ne s'applique pas à lui."
           sql: "select n.nspname as schema, c.relname as view_name, c.relkind as kind, c.reloptions as options, (exists (select 1 from pg_roles r where r.rolname in ('anon', 'authenticated') and has_schema_privilege(r.oid, n.oid, 'USAGE') and (has_table_privilege(r.oid, c.oid, 'SELECT, INSERT, UPDATE, DELETE') or has_any_column_privilege(r.oid, c.oid, 'SELECT, INSERT, UPDATE'))) and not (c.relkind = 'v' and c.reloptions is not null and c.reloptions && array['security_invoker=true', 'security_invoker=on', 'security_invoker=yes', 'security_invoker=1'])) as bypasses_rls, exists (select 1 from pg_depend d where d.classid = 'pg_class'::regclass and d.objid = c.oid and d.deptype = 'e') as from_extension from pg_class c join pg_namespace n on n.oid = c.relnamespace where c.relkind in ('v', 'm', 'f') and n.nspname = 'public' order by 1, 2"

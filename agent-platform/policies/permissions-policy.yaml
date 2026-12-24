@@ -9,9 +9,8 @@ profiles:
     file_writes: deny
     network: deny
     delegate: false
-    # Shell commands allowed for reviewers (glob on the whole command).
-    # Each segment of a pipeline must match; chaining (; && ||),
-    # redirections (> >> <) and substitutions ($( ) and backticks) are refused.
+    # Shell commands allowed for reviewers, for the harnesses that only know
+    # globs. guard-readonly.py applies `shell_options`, much stricter, below.
     shell_allow:
       - "git diff*"
       - "git log*"
@@ -99,18 +98,94 @@ profiles:
       - "gh api*"
       - "find * -delete*"
       - "find * -exec*"
-    # Options that run a program or write a file. Command -> regular expressions
-    # tested on each word (after quotes are resolved); abbreviations included.
-    forbidden_args:
-      git: ['^--o(u(t(p(ut?)?)?)?)?(=|$)', '^--op', '^--ext-', '^--textconv']
-      git grep: ['^-[^-efABCm]*O']
-      rg: ['^--pre(=|$)', '^--hostname-bin']
-      sort: ['^--o', '^--c(o(m(p.*)?)?)?(=|$)', '^-[^-ktST]*o']
-      find: ['^-(delete|exec|ok|fprint|fls)']
-      python3: ['^--o(ut?)?(=|$)']
-      python3 agent-platform/scripts/quality-gate.py: ['^--m']
-    # Commands whose nth file argument is written.
-    max_file_args: {uniq: 1}
+    # Refused by the adapters that match the text of a command and cannot parse
+    # it (OpenCode): a variable may hide an option from the patterns above.
+    adapter_deny: ["*$*"]
+    # Closed list applied by guard-readonly.py: command -> options accepted,
+    # written in full (no abbreviation). `-x`: no value; `-x=`: a value; `-x?`:
+    # a value may be attached; `-x=2`: two values. An option that writes a file,
+    # runs a program, or reads a file not named on the command line (-f, -O,
+    # --contents, --files0-from, --no-index...) must never be added here.
+    # numeric: `-5` accepted. max_args: maximum number of files.
+    shell_options:
+      git diff: &git_diff
+        numeric: true
+        options: >-
+          -p -u --patch -U= --unified= -s --no-patch --stat? --numstat --shortstat --dirstat? --compact-summary --summary
+          --raw --name-only --name-status --minimal --patience --histogram --diff-algorithm= -W --function-context
+          -w -b --ignore-all-space --ignore-space-change --ignore-space-at-eol --ignore-blank-lines
+          -M? --find-renames? --no-renames --word-diff? --color-words --color? --no-color --full-index --abbrev? --relative? --no-relative
+          --exit-code --quiet --no-prefix --no-ext-diff --no-textconv --inter-hunk-context= --diff-filter=
+          --cached --staged --merge-base --cc -c -m -S= -G= --pickaxe-regex --pickaxe-all -a --text -z -R
+      git log: &git_log
+        numeric: true
+        options: >-
+          -p -u --patch -U= --unified= -s --no-patch --stat? --numstat --shortstat --dirstat? --compact-summary --summary
+          --raw --name-only --name-status --minimal --patience --histogram --diff-algorithm= -W --function-context
+          -w -b --ignore-all-space --ignore-space-change --ignore-space-at-eol --ignore-blank-lines
+          -M? --find-renames? --no-renames --word-diff? --color-words --color? --no-color --full-index --abbrev? --relative? --no-relative
+          --no-prefix --no-ext-diff --no-textconv --inter-hunk-context= --diff-filter=
+          --cc -c -m -S= -G= --pickaxe-regex --pickaxe-all -a --text -z -R
+          --oneline --graph --decorate? --no-decorate -n= --max-count= --skip= --since= --until= --after= --before=
+          --author= --committer= --grep= -i --regexp-ignore-case -E --extended-regexp -F --fixed-strings --all-match --invert-grep
+          --all --branches? --tags? --remotes? --merges --no-merges --first-parent --follow --reverse
+          --pretty? --format= --date= --abbrev-commit --no-abbrev-commit --topo-order --date-order --left-right --source -L=
+      git show: *git_log
+      git status: {options: "-s --short -b --branch --porcelain? -u? --untracked-files? --ignored? -z --long"}
+      git rev-parse:
+        options: "--verify -q --quiet --short? --abbrev-ref? --symbolic-full-name --show-toplevel --show-prefix --show-cdup --git-dir --is-inside-work-tree --is-shallow-repository"
+      git merge-base: {options: "-a --all --is-ancestor --fork-point --octopus"}
+      git ls-files: {options: "-c --cached -d --deleted -m --modified -o --others -s --stage -t -u --unmerged -z --exclude-standard --error-unmatch --full-name"}
+      git blame:
+        options: "-L= -w -M? -C? -e --show-email -s -p --porcelain --line-porcelain -l -t -f --show-name -n --show-number --date= --since= --abbrev? --root --reverse --first-parent --ignore-rev="
+      git grep:
+        numeric: true
+        options: >-
+          -n --line-number -i --ignore-case -w --word-regexp -v --invert-match -E --extended-regexp -G --basic-regexp
+          -F --fixed-strings -P --perl-regexp -l --files-with-matches --name-only -L --files-without-match -c --count -q --quiet
+          -h -H -o --only-matching -a --text -I -W --function-context -p --show-function -z --null -e= -A= --after-context= -B= --before-context=
+          -C= --context= -m= --max-count= --max-depth= --and --or --not --all-match --heading --break --column --color? --no-color
+          --cached --untracked --full-name
+      git branch --show-current: {options: "", max_args: 0}
+      ls: {options: "-1 -a -A -d -F -g -G -h -i -l -L -n -o -p -r -R -s -S -t -u -U -X --all --almost-all --recursive --human-readable --color?"}
+      cat: {options: "-A -b -e -E -n -s -t -T -v --number --number-nonblank --show-all --squeeze-blank"}
+      head: {numeric: true, options: "-n= -c= --lines= --bytes= -q -v --quiet --verbose"}
+      tail: {numeric: true, options: "-n= -c= --lines= --bytes= -q -v --quiet --verbose"}
+      wc: {options: "-l -w -c -m -L --lines --words --bytes --chars --max-line-length"}
+      grep:
+        numeric: true
+        options: >-
+          -E -F -G -P -i -y -v -w -x -c -l -L -q -s -n -H -h -o -a -b -I -r -R -z -Z -T -U -e= -m= -A= -B= -C=
+          --extended-regexp --fixed-strings --basic-regexp --perl-regexp --ignore-case --invert-match --word-regexp --line-regexp
+          --count --files-with-matches --files-without-match --quiet --silent --no-messages --line-number --with-filename --no-filename
+          --only-matching --text --byte-offset --recursive --dereference-recursive --null --null-data --regexp= --max-count=
+          --after-context= --before-context= --context= --include= --exclude= --exclude-dir= --color? --colour?
+      rg:
+        options: >-
+          -n -N -i -s -S -v -w -x -c -l -q -o -F -P -U -H -I -a -u -p -0 -. -e= -m= -A= -B= -C= -g= -t= -T= -d= -M= -r=
+          --line-number --no-line-number --ignore-case --case-sensitive --smart-case --invert-match --word-regexp --line-regexp
+          --count --count-matches --files-with-matches --files-without-match --files --quiet --only-matching --fixed-strings --pcre2
+          --multiline --multiline-dotall --with-filename --no-filename --text --unrestricted --pretty --null --hidden --no-ignore --no-ignore-vcs
+          --regexp= --max-count= --after-context= --before-context= --context= --glob= --iglob= --type= --type-not= --max-depth=
+          --max-columns= --replace= --heading --no-heading --column --vimgrep --trim --stats --sort= --sortr= --color= --no-messages --no-config
+      find:
+        # an expression, not options: tests and the actions that only print names
+        options: >-
+          -name= -iname= -path= -ipath= -wholename= -regex= -iregex= -type= -size= -mtime= -mmin= -newer= -perm= -empty
+          -maxdepth= -mindepth= -depth -mount -xdev -prune -print -print0 -printf= -ls -true -false -o -or -a -and -not
+      sort:
+        options: >-
+          -b -d -f -g -h -i -M -n -r -R -s -u -V -z -c -C -k= -t= --reverse --unique --numeric-sort --human-numeric-sort
+          --version-sort --ignore-case --stable --key= --field-separator= --zero-terminated --check?
+      uniq: {max_args: 1, options: "-c -d -D -i -u -z -f= -s= -w= --count --repeated --unique --ignore-case --skip-fields= --skip-chars= --check-chars="}
+      jq:
+        options: >-
+          -r -c -e -n -s -S -j -a -M -C -R --raw-output --compact-output --exit-status --null-input --slurp --sort-keys
+          --join-output --ascii-output --monochrome-output --color-output --raw-input --tab --indent= --arg=2 --argjson=2
+      python3 agent-platform/scripts/detect-stack.py: {max_args: 0, options: "--root= --markdown"}
+      python3 agent-platform/scripts/detect-impact.py: {max_args: 0, options: "--root= --base= --head= --staged --scope= --full --extra-agent= --commit="}
+      # writes its verdict beside the reports: the orchestrator needs it
+      python3 agent-platform/scripts/quality-gate.py: {max_args: 0, options: "--root= --reports= --commit= --impact= --base= --head= --full --today="}
 
   orchestrator:
     description: Read-only analysis plus delegation to specialist reviewers.

@@ -12,6 +12,7 @@ import os
 import stat
 import tempfile
 import shutil
+import socket
 import threading
 import time
 import unittest
@@ -300,6 +301,35 @@ class Scores(AuditRepo):
         self.assertEqual(len(res["findings"]), 1)
         self.assertEqual((res["findings"][0]["severity"], res["findings"][0]["finding_type"]), ("HIGH", "CONFIRMED"))
         self.assertEqual(len(res["findings"][0]["sources"]), 2)
+
+    def test_an_absorbed_finding_is_recognised_in_another_lot(self):
+        m = self.map()
+        lot = next(x for x in m["lots"] if x["agent"] == "security-reviewer")
+        m["lots"].append({**lot, "id": "security-reviewer#2", "index": 2})
+        (self.dir / "app-map.json").write_text(json.dumps(m))
+        self.deliver(m, {"code-reviewer": [finding(title="one name", file="src/App.tsx", line=2)],
+                         "security-reviewer": [finding(title="another name", file="src/App.tsx", line=2)]})
+        first = json.loads((self.dir / "reports/security-reviewer--1.json").read_text())
+        first["scope"]["lot"] = "security-reviewer#2"
+        (self.dir / "reports/security-reviewer--2.json").write_text(json.dumps(first))
+        fs = self.audit()["findings"]
+        self.assertEqual([len(f["sources"]) for f in fs], [3])
+
+    def test_one_vulnerable_package_counts_once_whatever_the_scanners(self):
+        self.deliver(self.map())
+        def vulnerable(title, n):
+            return finding(id=f"DEP-{n:03d}", severity="HIGH", blocking=True, category="supply-chain", title=title, file="package-lock.json", line=None)
+        for name, fs in (("static-analysis", [vulnerable("CVE-1 in lodash 4.0.0", 1), vulnerable("CVE-2 in lodash 4.0.0", 2), vulnerable("CVE-3 in axios 1.0.0", 3)]),
+                         ("deps-audit", [vulnerable("Vulnerable dependency lodash (<4.17)", 1)])):
+            path = self.dir / f"reports/{name}.json"
+            path.write_text(json.dumps({**json.loads(path.read_text()), "status": "FAIL", "findings": fs}))
+        self.assertEqual(sorted(len(f["sources"]) for f in self.audit()["findings"]), [1, 3])
+
+    def test_the_report_says_whether_data_files_were_sent(self):
+        for args, text in (([], "non transmis"), (["--include-data"], "transmis avec accord")):
+            self.deliver(self.map(*args))
+            self.assertEqual(self.audit()["context"]["data"], text)
+            self.assertIn(f"fichiers de données {text}", (self.dir / "audit.md").read_text())
 
     def group(self, *groups):
         (self.dir / "duplicates.json").write_text(json.dumps({"groups": list(groups)}))
@@ -631,7 +661,8 @@ class HostileRepository(AuditRepo):
         self.assertEqual(self.readers(m, "docs/guide.md"), set())
 
     def test_data_and_env_files_wait_for_the_agreement_of_the_user(self):
-        data = ("data/patients.csv", "data/patients.json", "supabase/seed.sql", "tests/fixtures/real.csv")
+        data = ("data/patients.csv", "data/patients.json", "supabase/seed.sql", "tests/fixtures/real.csv", "data/distribution_patients.csv",
+                "data/patients-sample.csv")
         for rel in (*data, ".env.production", ".env.example"):
             self.repo.write(rel, "API_NAME=abc\n")
         self.repo.commit("data")
@@ -654,7 +685,7 @@ class HostileRepository(AuditRepo):
 
     def test_keys_and_credentials_are_never_given_to_a_reviewer(self):
         pem = "-----BEGIN PRIVATE" + " KEY-----\n" + "MIIB" * 20 + "\n"
-        secret = ("certs/server.pem", "id_rsa", "config/service-account.json", ".envrc", "prod.env.local", "deploy/gcp-credentials.json", "src/k.ts")
+        secret = ("certs/server.pem", "id_rsa", "config/service-account.json", ".envrc", "prod.env.local", ".env.distant", "certs/template-prod.key", "deploy/gcp-credentials.json", "src/k.ts")
         data = ("tests/fixtures/export-patients.json", "tests/seed.sql", "infra/prod.tfvars")
         read = ("src/vite.env.d.ts", "src/process.env.ts", "src/pem.ts", "infra/dev.tfvars.example", "tests/fixtures/user.json")
         for rel in (*secret, *data, *read):
@@ -683,6 +714,17 @@ class HostileRepository(AuditRepo):
             self.assertEqual(map_mod._file_route(path), route, path)
         self.assertIsNone(map_mod._file_api("app/subroute.ts"))
         self.assertEqual(map_mod._file_api("app/api/x/route.ts"), "/api/x")
+
+    def test_scanner_output_is_cleaned_before_reviewers_read_it(self):
+        self.repo.write("src/k.ts", "const a = 1;\n")
+        self.repo.commit("k")
+        body = ("print('" + json.dumps({"results": [{"check_id": "r", "path": "src/k.ts", "start": {"line": 1}, "extra": {
+            "severity": "WARNING", "lines": "const nom = jean;", "message": "key " + FAKE_KEY + " found"}}], "errors": []}) + "')\n")
+        with fake_tools(semgrep=body) as env:
+            out = self.script("run-static-analysis.py", "--all", env=env).stdout
+        self.assertIn("Semgrep: r", out)
+        self.assertNotIn("jean", out)
+        self.assertNotIn(FAKE_KEY, out)
 
     def test_trivy_misconfigurations_are_reported(self):
         self.repo.write("infra/main.tf", "resource {}\n")
@@ -896,12 +938,14 @@ class LiveEvidence(unittest.TestCase):
         self.target("supabase")
         self.put("skipped", {"supabase-logs-api": "droit refusé"})
         self.put("sql-rls-disabled-tables", {"id": "sql-rls-disabled-tables", "rows": [
-            {"schema": "public", "table_name": "orders", "exposed": True, "from_extension": False},
-            {"schema": "public", "table_name": "spatial_ref_sys", "exposed": True, "from_extension": True},
-            {"schema": "public", "table_name": "internal", "exposed": False, "from_extension": False}]})
+            {"schema": "public", "table_name": "orders", "exposed": True, "writable": True, "from_extension": False},
+            {"schema": "public", "table_name": "countries", "exposed": True, "writable": False, "from_extension": False},
+            {"schema": "public", "table_name": "spatial_ref_sys", "exposed": True, "writable": True, "from_extension": True},
+            {"schema": "public", "table_name": "internal", "exposed": False, "writable": False, "from_extension": False}]})
         rep = self.validate()
-        self.assertEqual([f["title"] for f in rep["findings"]],
-                         ["Table public.orders sans Row Level Security en production"])
+        self.assertEqual([(f["title"], f["severity"], f["finding_type"]) for f in rep["findings"]],
+                         [("Table public.orders sans Row Level Security en production", "CRITICAL", "CONFIRMED"),
+                          ("Table public.countries lisible par l'API sans Row Level Security", "HIGH", "POTENTIAL")])
         checks = {c["name"]: c for c in rep["checks_executed"]}
         self.assertEqual(checks["live-sql-rls-disabled-tables"]["status"], "PASSED")
         self.assertEqual(checks["live-supabase-logs-api"]["details"], "droit refusé")
@@ -1021,7 +1065,7 @@ class LiveEvidence(unittest.TestCase):
 
     def test_rows_are_never_misread_as_safe(self):
         op = next(o for o in live_mod.operations(POLICY) if o["id"] == "sql-rls-disabled-tables")
-        row = {"schema": "public", "table_name": "t", "from_extension": False}
+        row = {"schema": "public", "table_name": "t", "writable": False, "from_extension": False}
         for value, n in ((True, 1), ("true", 1), ("t", 1), (False, 0), ("f", 0)):
             self.assertEqual(live_mod.row_findings(op, [{**row, "exposed": value}], 50)[1:], (n, None))
         for bad in (row, {**row, "exposed": None}, {**row, "exposed": "oui"}, "x"):
@@ -1030,13 +1074,15 @@ class LiveEvidence(unittest.TestCase):
     def test_truncated_findings_are_announced(self):
         self.target("supabase")
         self.put("sql-rls-disabled-tables", {"id": "sql-rls-disabled-tables", "rows": [
-            {"schema": "public", "table_name": f"t{i}", "exposed": True, "from_extension": False} for i in range(60)]})
+            {"schema": "public", "table_name": f"t{i}", "exposed": True, "writable": True, "from_extension": False} for i in range(60)]})
         rep = self.validate()
         self.assertEqual(len(rep["findings"]), 50)
         self.assertTrue(any("60 constats" in x for x in rep["limitations"]))
 
     def test_statement_texts_lose_their_values(self):
         out = live_mod.without_values("select /* user jean */ * from t where a = 'it''s' and b = $1 -- x\n and c = $q$v$q$ and d = 'cut")
+        nested = live_mod.without_values("select /* a /* user */ jean */ 1 from t /* x /* y */ secret")
+        self.assertEqual(nested.split(), ["select", "?", "from", "t"])
         for leaked in ("jean", "it", "-- x", "v$", "cut"):
             self.assertNotIn(leaked, out.replace("with", ""))
         self.assertIn("b = $1", out)
@@ -1109,6 +1155,17 @@ class LiveEvidence(unittest.TestCase):
         with http_server(lambda path: (302, [("Location", path + "x")])) as url:
             self.assertIn("redirects", live_mod.probe(url, url, allow_private=True)["result"]["error"])
 
+    def test_probe_connects_to_the_address_it_checked(self):
+        def answer(ip):
+            return [(socket.AF_INET, socket.SOCK_STREAM, 6, "", (ip, 80))]
+        answers = iter([answer("93.184.216.34"), answer("127.0.0.1")])  # public when checked, local when connecting
+        with unittest.mock.patch.object(live_mod.socket, "getaddrinfo", lambda *a, **k: next(answers)), \
+                unittest.mock.patch.object(live_mod.urllib.request, "getproxies", dict), \
+                unittest.mock.patch.object(live_mod.socket, "create_connection") as connect:
+            ev = live_mod.probe("http://app.example/", "app.example")
+        self.assertIn("private or local", ev["result"]["error"])
+        connect.assert_not_called()
+
     def test_probe_command_needs_a_confirmed_target(self):
         cmd = ["python3", str(SCRIPTS / "live-evidence.py"), "--probe", "https://app.example.com", "--dir", str(self.dir)]
         self.target("supabase", targets={"http": "https://app.example.com"})
@@ -1119,7 +1176,7 @@ class LiveEvidence(unittest.TestCase):
 
     def served(self, answers):
         """served_over_http when `answers` maps an address to (status, location)."""
-        def get(url, timeout):
+        def get(url, timeout, allow_private):
             status, location = answers[url]
             msg = email.message.Message()
             if location:

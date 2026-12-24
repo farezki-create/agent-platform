@@ -250,7 +250,7 @@ def scan(root: Path, policy: dict, ai_globs: list[str] | None = None,
         if aplib.is_secret_file(rel):
             exclude(rel, "environment, key or credentials file: only the secret scan reads it", withheld=True)
             continue
-        if not include_data and is_data(rel, size) and not aplib._EXAMPLE.search(Path(rel).name.lower()):
+        if not include_data and is_data(rel, size):
             exclude(rel, "data file, not given to a model without the user's agreement",
                     source and Path(rel).suffix.lower() not in DATA_EXT - {".tfvars"}, withheld=True)
             continue

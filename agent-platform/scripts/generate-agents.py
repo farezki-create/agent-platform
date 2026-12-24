@@ -251,7 +251,7 @@ def render_opencode(root, agent, ctx):
     rules = [("*", "*", "deny")]
     rules += [(a, "*", "allow") for a in ("read", "glob", "grep", "skill", "question")]
     rules += [("shell", c, "allow") for c in prof["shell_allow"]]
-    rules += [("shell", c, "deny") for c in prof["shell_deny"]]  # last match wins: denies last
+    rules += [("shell", c, "deny") for c in prof["shell_deny"] + prof.get("adapter_deny", [])]  # last match wins: denies last
     rules += [("subagent", a, "allow") for a in agent.get("delegates_to", [])]
     rules += [("edit", "*", "deny"), ("webfetch", "*", "deny"), ("websearch", "*", "deny")]
     fm = [f"description: {yaml_str(agent['description'])}",

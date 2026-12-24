@@ -15,12 +15,14 @@
       "type": "object",
       "additionalProperties": false,
       "description": "How the audit was run. harness and model are declared by the main agent, not verified.",
-      "required": ["platform_version", "policy_version", "harness", "model"],
+      "required": ["platform_version", "policy_version", "harness", "model", "scanners", "data"],
       "properties": {
         "platform_version": {"type": "string", "maxLength": 80},
         "policy_version": {"type": "string", "maxLength": 80},
         "harness": {"type": "string", "maxLength": 80},
-        "model": {"type": "string", "maxLength": 80}
+        "model": {"type": "string", "maxLength": 80},
+        "scanners": {"type": "string", "maxLength": 80, "description": "External scanners that ran: a new one can lower a score without any change in the application."},
+        "data": {"type": "string", "maxLength": 80, "description": "Whether the data files were given to the reviewers (--include-data, after the agreement of the user)."}
       }
     },
     "live": {"type": "boolean", "description": "true when evidence from the application in service was collected (/audit live)."},

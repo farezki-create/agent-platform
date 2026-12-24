@@ -89,6 +89,7 @@ permissions:
   - {action: "shell", resource: "gh api*", effect: deny}
   - {action: "shell", resource: "find * -delete*", effect: deny}
   - {action: "shell", resource: "find * -exec*", effect: deny}
+  - {action: "shell", resource: "*$*", effect: deny}
   - {action: "subagent", resource: "security-reviewer", effect: allow}
   - {action: "subagent", resource: "postgresql-code-review", effect: allow}
   - {action: "subagent", resource: "terraform-iac-reviewer", effect: allow}
