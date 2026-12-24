@@ -15,7 +15,16 @@ secret_patterns:
   - {id: google-api-key, regex: '\bAIza[0-9A-Za-z_-]{35}\b', severity: HIGH}
   - {id: jwt-service-role, regex: 'eyJ[A-Za-z0-9_-]{10,}\.eyJ[A-Za-z0-9_-]*c2VydmljZV9yb2xl[A-Za-z0-9_-]*\.[A-Za-z0-9_-]+', severity: CRITICAL}
   - {id: generic-credential-assignment, regex: '(?i)\b(password|passwd|secret|api[_-]?key|access[_-]?token|client[_-]?secret)\b\s*[:=]\s*[''"][^''"\s$<>{}]{12,}[''"]', severity: HIGH}
-  - {id: connection-string-with-password, regex: '(?i)\b(postgres(ql)?|mysql|mongodb(\+srv)?|redis|amqp)://[^:\s/]+:[^@\s/]{4,}@', severity: CRITICAL}
+  - {id: connection-string-with-password, regex: '(?i)\b(postgres(ql)?|mysql|mongodb(\+srv)?|redis|amqp)://[^:\s/]+:[^\s"''<>]{4,}@', severity: CRITICAL}
+
+# More forms, less certain, used only by map-app.py: the file waits for the user's agreement before a model reads it.
+# `config`: only in configuration files, where a value is written without quotes.
+possible_secret_patterns:
+  - {id: quoted-value, regex: '(?i)(password|passwd|pwd|secret|token|(api|access|private|signing|encryption|secret)[._-]?key)[_-]?\d{0,3}["'']?\s{0,10}(:\s{0,5}\w{1,20}\s{0,5}=|=>|[:=])\s{0,10}["''`](?=[^"''`\s]*[\d!@#%^&*+=?])[^"''`\s$<>{}]{6,}["''`]'}
+  - {id: password-in-address, regex: '://[^\s:/@"''$<{]{0,100}:(?![$%{<])[^\s"''<>@/]{4,}@'}
+  - {id: authorization-header, regex: '\b(Basic|Bearer)\s+(?=[\w+/=.-]*\d)[A-Za-z0-9+/=._-]{20,}'}
+  - {id: unquoted-password, config: true, regex: '(?i)^\s*(-\s+|export\s+|ENV\s+|ARG\s+)?["'']?[\w.-]*(password|passwd|pwd)["'']?\s*[:=]\s*(?!(true|false|null|none|required|optional|string)\s*$)[^\s"''$<>{}\[!&*|%(#][^\s"''<>{}]{5,}\s*(#.*)?$'}
+  - {id: unquoted-secret, config: true, regex: '(?i)^\s*(-\s+|export\s+|ENV\s+|ARG\s+)?["'']?[\w.-]*(secret|token|(api|access|private|signing|encryption|secret)[._-]?key)["'']?\s*[:=]\s*(?=\S*\d)[^\s"''$<>{}\[!&*|%(#][^\s"''<>{}]{7,}\s*(#.*)?$'}
 
 # Paths never scanned for secrets (fixtures for the scanner itself).
 secret_scan_allowlist_paths:

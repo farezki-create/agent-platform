@@ -178,7 +178,7 @@ Comment lire le rapport :
   pas de note ; sans assez de domaines évalués, il n'y a pas de note globale.
 - Lint, types, tests et build ne sont lancés qu'après votre accord : ils exécutent
   le code du dépôt audité. La commande vous montre le contenu exact des scripts.
-- Les fichiers de données (CSV, exports, `seed.sql`, gros JSON, `*.tfvars`), les `.env`,
+- Les fichiers de données (CSV, tableurs, PDF, journaux `.log`, bases locales, exports, `seed.sql`, gros JSON, `*.tfvars`), les `.env`,
   les clés privées et les fichiers d'identifiants ne sont pas attribués aux relecteurs. La commande les nomme ; les fichiers de données ne sont
   lus que si vous l'acceptez, les autres jamais.
   Sous Claude Code, un garde-fou refuse aussi aux relecteurs de les ouvrir ou de
@@ -187,7 +187,7 @@ Comment lire le rapport :
   ordinaire (par exemple `tests/fixtures/liste.json`) est lue. La commande nomme les
   données de test transmises : vérifiez-les.
 - Un fichier où l'analyse reconnaît un secret possible n'est lu par personne, et l'audit
-  est partiel, sauf si vous acceptez (`--include-flagged`). Changez d'abord le secret.
+  est partiel, sauf si vous acceptez, fichier par fichier. Seules des formes connues sont repérées. Changez d'abord le secret.
 - Dans un dépôt qui n'est pas de confiance, votre outil peut charger `CLAUDE.md`,
   `AGENTS.md`, `.claude/` ou `.mcp.json` comme des ordres avant même la commande : la
   cartographie les liste, mais trop tard pour l'empêcher. Ouvrez d'abord ces fichiers
@@ -200,7 +200,9 @@ Comment lire le rapport :
   `audit-policy.yaml`), son domaine est « partiel » et l'audit aussi.
 - La note sert à suivre l'évolution d'une même application, pas à comparer deux
   applications. Le calcul est toujours le même, mais les constats viennent d'un modèle :
-  deux audits du même code peuvent donner des notes un peu différentes.
+  deux audits du même code peuvent donner des notes un peu différentes. Dans un dépôt
+  inconnu, un texte peut aussi influencer les relecteurs : une bonne note ne prouve pas
+  que ce code est sûr.
 
 Durée et coût : au moins un relecteur par domaine concerné, plusieurs sur une
 grosse application (lots de 300 Ko). La commande annonce le nombre de lots avant

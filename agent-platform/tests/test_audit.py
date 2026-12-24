@@ -8,6 +8,7 @@ import datetime as dt
 import email.message
 import http.server
 import json
+import re
 import os
 import stat
 import tempfile
@@ -78,8 +79,6 @@ APP = {
     "docs/guide.md": "# doc\n",
 }
 
-
-SAME_COMMIT = "même commit que l'audit précédent : l'écart vient des relecteurs, pas du code"
 
 
 class AuditRepo(unittest.TestCase):
@@ -349,17 +348,26 @@ class Scores(AuditRepo):
         self.group(["code-reviewer#1:SEC-001", "security-reviewer#1:SEC-001"])
         fs = self.audit()["findings"]
         self.assertEqual([(f["severity"], f["title"], f["also"]) for f in fs], [("CRITICAL", "open export", ["slow export"])])
+        self.assertIn("1 constat(s) regroupé(s)", (self.dir / "audit.md").read_text())
+
+    def test_what_the_scripts_say_is_never_cut_from_the_report(self):
+        self.deliver(self.map(), limitations=[f"limit {n}" for n in range(100)])
+        (self.dir / "duplicates.json").write_text('{"groups": ["bad"]}')
+        self.audit()
+        self.assertIn("regroupement refusé", (self.dir / "audit.md").read_text())
 
     def test_abusive_groups_are_refused(self):
         a = finding(id="SEC-001", title="one", file="src/App.tsx", line=1)
         b = finding(id="SEC-002", title="two", file="src/App.tsx", line=2)
         c = finding(id="CR-001", title="three", file="src/Login.tsx", line=1)
-        self.deliver(self.map(), {"security-reviewer": [a, b], "code-reviewer": [c]})
+        self.deliver(self.map(), {"security-reviewer": [a, b, finding(id="SEC-009", title="five", file=None, line=None)],
+                                   "code-reviewer": [c, finding(id="CR-009", title="six", file=None, line=None)]})
         self.group(["security-reviewer#1:SEC-001", "security-reviewer#1:SEC-002"],
-                   ["security-reviewer#1:SEC-001", "code-reviewer#1:CR-001"], ["x:1", "code-reviewer#1:CR-001"], "bad")
+                   ["security-reviewer#1:SEC-001", "code-reviewer#1:CR-001"], ["x:1", "code-reviewer#1:CR-001"], "bad",
+                   ["security-reviewer#1:SEC-009", "code-reviewer#1:CR-009"])
         res = self.audit()
-        self.assertEqual(len(res["findings"]), 3)
-        self.assertEqual(sum(i["source"] == "duplicates" for i in res["limitations"]), 4)
+        self.assertEqual(len(res["findings"]), 5)
+        self.assertEqual(sum(i["source"] == "duplicates" for i in res["limitations"]), 5)
 
     def test_comparison_with_the_previous_audit(self):
         m = self.map()
@@ -371,7 +379,8 @@ class Scores(AuditRepo):
         self.assertEqual(second["comparison"]["previous_date"], "2026-01-01")
         self.assertGreater(second["comparison"]["global_score_delta"], 0)
         self.assertEqual(second["comparison"]["counts_delta"]["HIGH"], -1)
-        self.assertEqual(second["comparison"]["warnings"], [SAME_COMMIT])
+        self.assertEqual(second["comparison"]["warnings"], [])
+        self.assertIn("le code n'a pas changé", (self.dir / "audit.md").read_text())
 
     def test_history_keeps_two_audits_of_the_same_day_and_warns_when_the_model_changed(self):
         m = self.map()
@@ -380,7 +389,7 @@ class Scores(AuditRepo):
             (self.dir / "app-map.json").write_text(json.dumps({**m, "started_at": started}))
             res = self.audit("--model", model)
         self.assertEqual(len(list((self.dir / "history").iterdir())), 2)  # the same audit replaces its own entry
-        self.assertEqual(res["comparison"]["warnings"], [SAME_COMMIT, "modèle : a → b"])
+        self.assertEqual(res["comparison"]["warnings"], ["modèle : a → b"])
         self.assertIn("avec prudence", (self.dir / "audit.md").read_text())
 
     def test_live_audit_without_evidence_is_partial(self):
@@ -768,13 +777,64 @@ class HostileRepository(AuditRepo):
         m = self.map()
         entry = next(e for e in m["excluded"] if e["path"] == "src/pay.ts")
         self.assertEqual((entry["withheld"], entry["unread_source"], entry["secret_lines"]), (True, True, [2]))
-        self.assertIn("src/pay.ts", {f for lot in self.map("--include-flagged")["lots"] for f in lot["files"]})
+        self.assertIn("src/pay.ts", {f for lot in self.map("--include-flagged", "src/pay.ts")["lots"] for f in lot["files"]})
+
+    def test_agreement_for_a_possible_secret_is_given_file_by_file(self):
+        for rel in ("src/one.ts", "src/two.ts"):
+            self.repo.write(rel, 'const DB_PASSWORD = "hunter2!"\n')
+        self.repo.commit("x")
+        m = self.map("--include-flagged", "src/one.ts")
+        in_lots = {f for lot in m["lots"] for f in lot["files"]}
+        self.assertEqual((m["flagged_included"], "src/one.ts" in in_lots, "src/two.ts" in in_lots), (["src/one.ts"], True, False))
+        self.deliver(m)
+        self.audit()
+        self.assertIn("(accord déclaré) : src/one.ts.", (self.dir / "audit.md").read_text())
+        p = self.script("map-app.py", "--out", str(self.dir / "app-map.json"), "--include-flagged", "src/App.tsx")
+        self.assertEqual(p.returncode, 3)
+
+    def test_forms_of_a_possible_secret(self):
+        find = map_mod.SecretPatterns(SECURITY)
+        for rel, line in (("a.ts", 'DB_PASSWORD = "hunter2!"'), ("a.json", '"password": "hunter2x"'), ("a.ts", "const dbPassword: string = 'abc123!'"),
+                          ("a.py", "SECRET_KEY='dj4ngo-insecure'"), ("a.ts", "url = 'https://bob:s3cr3t@host/x'"), ("a.ts", "'Basic Ym9iOnMzY3IzdHBhc3M='"),
+                          ("a.yml", "  password: hunter"), ("a.yml", "- DB_PASSWORD=postgres"), ("app.properties", "api.key=abcd1234"),
+                          ("Dockerfile", "ENV API_TOKEN=abcd1234"), ("a.yml", "jwt_secret: abcd1234 # x"), ("a.yml", "url: postgres://u:a/bcd@h/db")):
+            self.assertEqual(find.lines(rel, line), [1], (rel, line))
+        for rel, line in (("a.ts", "password = process.env.DB_PASSWORD"), ("a.ts", 'label: "Password"'), ("fr.json", '"password": "Password"'),
+                          ("a.ts", 'type="password"'), ("a.yml", "password: ${DB_PASSWORD}"), ("a.yml", "password: required"), ("a.yml", "secretName: my-app-1"),
+                          ("a.ts", 'if (token === "x1y2z3a4")'), ("a.yml", "token: ${{ secrets.TOKEN }}"), ("a.ts", "url = `https://${user}:${pass}@host`"),
+                          ("a.ts", 'import x from "npm:@scope/pkg@1.0.0"'), ("a.ts", "https://cdn.example.com/npm/@scope/x@1")):
+            self.assertEqual(find.lines(rel, line), [], (rel, line))
+
+    def test_what_a_reviewer_would_have_read_makes_the_audit_partial(self):
+        secret = 'password: "hunter2!"\n'
+        self.repo.write("CLAUDE.md", secret)
+        self.repo.write("docs/prompt-system.md", secret)
+        self.repo.write("docs/notes.md", secret)
+        self.repo.write("src/load.ts", 'read("docs/prompt-system.md")\n')
+        self.repo.commit("x")
+        held = {e["path"]: bool(e.get("unread_source")) for e in self.map()["excluded"] if e.get("secret_lines")}
+        self.assertEqual(held, {"CLAUDE.md": True, "docs/prompt-system.md": True, "docs/notes.md": False})
+
+    def test_names_of_data_files(self):
+        for name in ("people.csv.bak", "dump.sql.old", "data/export.json~", "logs/prod.log", "app.log.1", "app.log.2026-01-31", "a.xlsx", "a.PDF",
+                     "local.sqlite3", "x.db", "people.csv.gz", "mail.eml"):
+            self.assertTrue(aplib.is_data(name), name)
+        for name in ("src/log.ts", "CHANGELOG.md", "src/a.log.ts", "package.json", "logo.svg", "src/db.ts"):
+            self.assertFalse(aplib.is_data(name), name)
+        self.assertTrue(aplib.is_secret_file("id_r\u017fa"))
+
+    def test_sql_that_is_only_written_down_does_not_count(self):
+        def events(sql):
+            return [(e[1], e[2]) for e in map_mod.sql_events(sql)]
+        self.assertEqual(events("create table a(x text default E'it\\'s'); -- create table z()\ncreate table b();"), [("create", "public.a"), ("create", "public.b")])
+        self.assertEqual(events("do $$ begin raise notice 'drop table a'; create table c(); end $$;"), [("create", "public.c")])
+        self.assertEqual(events("create function f() returns void language plpgsql as $f$ begin -- it's\n drop table a; end $f$; create table d();"), [("create", "public.d")])
 
     def test_all_test_data_is_named(self):
-        for rel in ("tests/fixtures/people.txt", "tests/fixtures/user.ts", "tests/mail.eml", "tests/a.test.ts"):
+        for rel in ("tests/fixtures/people.txt", "tests/fixtures/user.ts", "tests/mail.txt", "tests/a.test.ts"):
             self.repo.write(rel, "x\n")
         self.repo.commit("x")
-        self.assertLessEqual({"tests/fixtures/people.txt", "tests/fixtures/user.ts", "tests/mail.eml"}, set(self.map()["test_data"]))
+        self.assertLessEqual({"tests/fixtures/people.txt", "tests/fixtures/user.ts", "tests/mail.txt"}, set(self.map()["test_data"]))
         self.assertNotIn("tests/a.test.ts", self.map()["test_data"])
 
     def test_a_wrong_commit_keeps_the_previous_audit(self):
@@ -1192,6 +1252,23 @@ class LiveEvidence(unittest.TestCase):
         for bad in (row, {**row, "readable": None}, {**row, "readable": "oui"}, "x"):
             self.assertIsNotNone(live_mod.row_findings(op, [bad], 50)[2])
 
+    def test_views_and_functions_are_graded_by_what_they_allow(self):
+        self.target("supabase")
+        def view(name, readable=False, insertable=False, writable=False, foreign=False, ext=False):
+            return {"schema": "public", "view_name": name, "kind": "v", "foreign_table": foreign, "readable": readable, "insertable": insertable,
+                    "writable": writable, "from_extension": ext}
+        def function(name, api, path, ext=False):
+            return {"schema": "public", "function_name": name, "executable_by_api": api, "search_path_set": path, "from_extension": ext}
+        self.put("sql-views-without-rls", {"id": "sql-views-without-rls", "rows": [
+            view("w", True, True, True), view("r", True), view("i", insertable=True), view("none"), view("e", True, True, True, ext=True),
+            view("fw", True, True, True, foreign=True), view("fr", True, foreign=True)]})
+        self.put("sql-security-definer-functions", {"id": "sql-security-definer-functions", "rows": [
+            function("f()", True, False), function("g()", True, True), function("h()", False, False), function("x()", True, False, True)]})
+        self.put("sql-rls-disabled-tables", {"id": "sql-rls-disabled-tables", "rows": [
+            {"schema": "public", "table_name": "t", "exposed": True, "readable": True, "insertable": True, "writable": False, "from_extension": False}]})
+        got = {re.search(r"(?:public\.)?(\w+)(?=\(\)| :)", f["title"]).group(1): f["severity"] for f in self.validate()["findings"]}
+        self.assertEqual(got, {"w": "CRITICAL", "r": "HIGH", "i": "MEDIUM", "fw": "CRITICAL", "fr": "HIGH", "f": "MEDIUM", "t": "HIGH"})
+
     def test_truncated_findings_are_announced(self):
         self.target("supabase")
         self.put("sql-rls-disabled-tables", {"id": "sql-rls-disabled-tables", "rows": [
@@ -1209,6 +1286,15 @@ class LiveEvidence(unittest.TestCase):
         self.assertIn("b = $1", out)
         out = live_mod.without_values("""select t1."2024", E'it\\'s jean' from t1 where nir = 1850175123456 and x = $2 and y > 1.5e3""")
         self.assertEqual(out, """select t1."2024", '?' from t1 where nir = ? and x = $2 and y > ?""")
+
+    def test_other_forms_of_values_are_removed(self):
+        out = live_mod.without_values("select a1 from t where b = 1_000 or c = 0x1F or d = .5 or e = t.x2 or f > 12.5e-3 or g = $1")
+        self.assertEqual(out, "select a1 from t where b = ? or c = ? or d = ? or e = t.x2 or f > ? or g = $1")
+        patterns = aplib.scrub_patterns(SECURITY)
+        for text in ("Authorization: Basic Ym9iOnMz", "Cookie: sid=topS3; b=topS3", "Set-Cookie: sid=topS3", "https://u:topS3/a@b@host/x"):
+            self.assertNotRegex(aplib.scrub(text, patterns), "Ym9i|topS3|b@host")
+        self.assertEqual(aplib.scrub({"cookie": ["sid=topS3"], "token": {"a": "topS3"}, "has_token": True}, patterns),
+                         {"cookie": "<secret>", "token": "<secret>", "has_token": True})
 
     def test_policies_stay_readable_and_lose_their_secrets(self):
         self.target("supabase")

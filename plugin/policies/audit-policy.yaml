@@ -344,7 +344,7 @@ live:
       # mode and limited to the confirmed project.
       requires_read_only: true
       limitations:
-        - "Base de données : seuls le schéma public et les buckets de stockage sont examinés ; les autres schémas exposés par l'API ne le sont pas."
+        - "Base de données : seuls le schéma public, les buckets de stockage et les politiques RLS du schéma storage sont examinés ; les tables, vues et fonctions des autres schémas exposés par l'API ne le sont pas."
         - "Base de données : le script suppose que l'API de données est active et expose le schéma public, sans le vérifier ; sinon, les constats d'accès par l'API ne valent que pour les autres moyens de prendre ces rôles."
         - "Politiques RLS : seules celles dont la condition est exactement « true » donnent un constat automatique ; une condition qui demande seulement d'être connecté (auth.uid() is not null, auth.role() = 'authenticated') ouvre tout autant à n'importe quel compte et doit être cherchée dans la liste."
       operations:
@@ -404,25 +404,52 @@ live:
               cwe: CWE-862
               effort: S
         - id: sql-views-without-rls
-          what: "Vues, vues matérialisées et tables externes du schéma public ; `bypasses_rls` : un rôle de l'API y a accès et la RLS des tables sources ne s'applique pas à lui ; `writable` : il peut en plus écrire dans les tables sources à travers la vue."
-          sql: "select n.nspname as schema, c.relname as view_name, c.relkind as kind, c.reloptions as options, (exists (select 1 from pg_roles r where r.rolname in ('anon', 'authenticated') and has_schema_privilege(r.oid, n.oid, 'USAGE') and (has_table_privilege(r.oid, c.oid, 'SELECT, INSERT, UPDATE, DELETE') or has_any_column_privilege(r.oid, c.oid, 'SELECT, INSERT, UPDATE'))) and not (c.relkind = 'v' and c.reloptions is not null and c.reloptions && array['security_invoker=true', 'security_invoker=on', 'security_invoker=yes', 'security_invoker=1'])) as bypasses_rls, (exists (select 1 from pg_roles r where r.rolname in ('anon', 'authenticated') and has_schema_privilege(r.oid, n.oid, 'USAGE') and ((pg_relation_is_updatable(c.oid, false) & 4 <> 0 and (has_table_privilege(r.oid, c.oid, 'UPDATE') or has_any_column_privilege(r.oid, c.oid, 'UPDATE'))) or (pg_relation_is_updatable(c.oid, false) & 8 <> 0 and (has_table_privilege(r.oid, c.oid, 'INSERT') or has_any_column_privilege(r.oid, c.oid, 'INSERT'))) or (pg_relation_is_updatable(c.oid, false) & 16 <> 0 and has_table_privilege(r.oid, c.oid, 'DELETE')))) and not (c.relkind = 'v' and c.reloptions is not null and c.reloptions && array['security_invoker=true', 'security_invoker=on', 'security_invoker=yes', 'security_invoker=1'])) as writable, exists (select 1 from pg_depend d where d.classid = 'pg_class'::regclass and d.objid = c.oid and d.deptype = 'e') as from_extension from pg_class c join pg_namespace n on n.oid = c.relnamespace where c.relkind in ('v', 'm', 'f') and n.nspname = 'public' order by 1, 2"
+          what: "Vues, vues matérialisées et tables externes du schéma public ; `readable`, `insertable`, `writable` : un rôle de l'API peut lire, ajouter des lignes, modifier ou supprimer à travers elles sans que la RLS des tables sources s'applique à lui ; `foreign_table` : table externe."
+          sql: "select n.nspname as schema, c.relname as view_name, c.relkind as kind, c.reloptions as options, (c.relkind = 'f') as foreign_table, (exists (select 1 from pg_roles r where r.rolname in ('anon', 'authenticated') and has_schema_privilege(r.oid, n.oid, 'USAGE') and (has_table_privilege(r.oid, c.oid, 'SELECT') or has_any_column_privilege(r.oid, c.oid, 'SELECT'))) and not (c.relkind = 'v' and c.reloptions is not null and c.reloptions && array['security_invoker=true', 'security_invoker=on', 'security_invoker=yes', 'security_invoker=1'])) as readable, (pg_relation_is_updatable(c.oid, false) & 8 <> 0 and exists (select 1 from pg_roles r where r.rolname in ('anon', 'authenticated') and has_schema_privilege(r.oid, n.oid, 'USAGE') and (has_table_privilege(r.oid, c.oid, 'INSERT') or has_any_column_privilege(r.oid, c.oid, 'INSERT'))) and not (c.relkind = 'v' and c.reloptions is not null and c.reloptions && array['security_invoker=true', 'security_invoker=on', 'security_invoker=yes', 'security_invoker=1'])) as insertable, (exists (select 1 from pg_roles r where r.rolname in ('anon', 'authenticated') and has_schema_privilege(r.oid, n.oid, 'USAGE') and ((pg_relation_is_updatable(c.oid, false) & 4 <> 0 and (has_table_privilege(r.oid, c.oid, 'UPDATE') or has_any_column_privilege(r.oid, c.oid, 'UPDATE'))) or (pg_relation_is_updatable(c.oid, false) & 16 <> 0 and has_table_privilege(r.oid, c.oid, 'DELETE')))) and not (c.relkind = 'v' and c.reloptions is not null and c.reloptions && array['security_invoker=true', 'security_invoker=on', 'security_invoker=yes', 'security_invoker=1'])) as writable, exists (select 1 from pg_depend d where d.classid = 'pg_class'::regclass and d.objid = c.oid and d.deptype = 'e') as from_extension from pg_class c join pg_namespace n on n.oid = c.relnamespace where c.relkind in ('v', 'm', 'f') and n.nspname = 'public' order by 1, 2"
           findings:
-            - where: {writable: true, from_extension: false}
+            - where: {writable: true, foreign_table: false, from_extension: false}
               severity: CRITICAL
               category: security
               finding_type: POTENTIAL
               title: "{schema}.{view_name} : vue modifiable par l'API sans la RLS des tables sources"
               impact: "Une vue sans security_invoker écrit avec les droits de son propriétaire : si celui-ci n'est pas soumis à la RLS, une personne disposant de la clé publique, ou un simple compte, peut modifier ou supprimer des lignes protégées dans les tables sources."
-              recommendation: "Créer la vue avec security_invoker = true, ou retirer les droits des rôles anon et authenticated si elle n'est pas publique."
+              recommendation: "Créer la vue avec security_invoker = true (PostgreSQL 15 ou plus), ou retirer les droits des rôles anon et authenticated si elle n'est pas publique."
               cwe: CWE-863
               effort: S
-            - where: {bypasses_rls: true, writable: false, from_extension: false}
+            - where: {writable: true, foreign_table: true, from_extension: false}
+              severity: CRITICAL
+              category: security
+              finding_type: POTENTIAL
+              title: "{schema}.{view_name} : table externe modifiable par l'API, sans RLS"
+              impact: "Une table externe n'a pas de RLS : une personne disposant de la clé publique, ou un simple compte, peut modifier ou supprimer des lignes dans la base distante, selon les droits du compte de connexion."
+              recommendation: "Retirer les droits des rôles anon et authenticated, ou déplacer la table externe dans un schéma que l'API n'expose pas."
+              cwe: CWE-863
+              effort: S
+            - where: {readable: true, writable: false, foreign_table: false, from_extension: false}
               severity: HIGH
               category: security
               finding_type: POTENTIAL
-              title: "{schema}.{view_name} : vue ou table externe accessible par l'API sans la RLS des tables sources"
-              impact: "Une vue sans security_invoker lit avec les droits de son propriétaire, une vue matérialisée ou une table externe n'a pas de RLS : des lignes protégées dans les tables sources peuvent être lisibles par tous."
-              recommendation: "Créer la vue avec security_invoker = true, ou retirer les droits des rôles anon et authenticated si elle n'est pas publique."
+              title: "{schema}.{view_name} : vue lisible par l'API sans la RLS des tables sources"
+              impact: "Une vue sans security_invoker lit avec les droits de son propriétaire et une vue matérialisée n'a pas de RLS : des lignes protégées dans les tables sources peuvent être lisibles par tous."
+              recommendation: "Créer la vue avec security_invoker = true (PostgreSQL 15 ou plus), ou retirer les droits des rôles anon et authenticated si elle n'est pas publique."
+              cwe: CWE-863
+              effort: S
+            - where: {readable: true, writable: false, foreign_table: true, from_extension: false}
+              severity: HIGH
+              category: security
+              finding_type: POTENTIAL
+              title: "{schema}.{view_name} : table externe lisible par l'API, sans RLS"
+              impact: "Une table externe n'a pas de RLS : toutes les lignes visibles par le compte de connexion peuvent être lisibles par tous."
+              recommendation: "Retirer les droits des rôles anon et authenticated, ou déplacer la table externe dans un schéma que l'API n'expose pas."
+              cwe: CWE-863
+              effort: S
+            - where: {insertable: true, readable: false, writable: false, from_extension: false}
+              severity: MEDIUM
+              category: security
+              finding_type: POTENTIAL
+              title: "{schema}.{view_name} : insertion par l'API sans la RLS des tables sources"
+              impact: "N'importe quel appelant peut ajouter des lignes dans la table source, y compris au nom d'un autre ; il ne peut ni lire ni modifier les lignes existantes par ce moyen."
+              recommendation: "Pour un formulaire public voulu, limiter le débit et les colonnes acceptées ; sinon retirer le droit d'insertion aux rôles anon et authenticated."
               cwe: CWE-863
               effort: S
         - id: sql-rls-enabled-without-policy
@@ -492,7 +519,7 @@ live:
             effort: S
         - id: sql-foreign-keys-without-index
           what: "Clés étrangères sans index couvrant (un index invalide ne compte pas) ; `partial_index` : il n'existe qu'un index partiel, qui suffit s'il n'écarte que les valeurs nulles."
-          sql: "select c.conrelid::regclass::text as table_name, c.conname as constraint_name, exists (select 1 from pg_index i where i.indrelid = c.conrelid and i.indisvalid and i.indpred is not null and (i.indkey::int2[])[0:cardinality(c.conkey) - 1] @> c.conkey) as partial_index from pg_constraint c where c.contype = 'f' and c.conparentid = 0 and c.connamespace = 'public'::regnamespace and not exists (select 1 from pg_index i where i.indrelid = c.conrelid and i.indisvalid and i.indpred is null and (i.indkey::int2[])[0:cardinality(c.conkey) - 1] @> c.conkey) order by 1, 2"
+          sql: "select c.conrelid::regclass::text as table_name, c.conname as constraint_name, exists (select 1 from pg_index i where i.indrelid = c.conrelid and i.indisvalid and i.indnkeyatts >= cardinality(c.conkey) and i.indpred is not null and (i.indkey::int2[])[0:cardinality(c.conkey) - 1] @> c.conkey) as partial_index from pg_constraint c where c.contype = 'f' and c.conparentid = 0 and c.connamespace = 'public'::regnamespace and not exists (select 1 from pg_index i where i.indrelid = c.conrelid and i.indisvalid and i.indnkeyatts >= cardinality(c.conkey) and i.indpred is null and (i.indkey::int2[])[0:cardinality(c.conkey) - 1] @> c.conkey) order by 1, 2"
           finding:
             where: {partial_index: false}
             severity: LOW
@@ -509,8 +536,8 @@ live:
           what: "Taille des tables et nombre de lignes estimé (statistiques, sans lecture des lignes)."
           sql: "select n.nspname as schema, c.relname as table_name, c.reltuples::bigint as estimated_rows, pg_total_relation_size(c.oid) as total_bytes from pg_class c join pg_namespace n on n.oid = c.relnamespace where c.relkind = 'r' and n.nspname = 'public' order by 4 desc limit 50"
         - id: sql-security-definer-functions
-          what: "Fonctions SECURITY DEFINER du schéma public ; `executable_by_api` : un rôle de l'API peut les appeler ; `search_path_set` : leur search_path est fixé."
-          sql: "select n.nspname as schema, p.oid::regprocedure::text as function_name, p.proconfig as settings, exists (select 1 from pg_roles r where r.rolname in ('anon', 'authenticated') and has_schema_privilege(r.oid, n.oid, 'USAGE') and has_function_privilege(r.oid, p.oid, 'EXECUTE')) as executable_by_api, (p.proconfig is not null and p.proconfig::text like '%search_path=%') as search_path_set, exists (select 1 from pg_depend d where d.classid = 'pg_proc'::regclass and d.objid = p.oid and d.deptype = 'e') as from_extension from pg_proc p join pg_namespace n on n.oid = p.pronamespace where p.prosecdef and n.nspname = 'public' order by 1, 2"
+          what: "Fonctions SECURITY DEFINER du schéma public ; `executable_by_api` : un rôle de l'API peut les appeler (jamais une fonction de déclencheur) ; `search_path_set` : leur search_path est fixé."
+          sql: "select n.nspname as schema, p.oid::regprocedure::text as function_name, p.proconfig as settings, exists (select 1 from pg_roles r where r.rolname in ('anon', 'authenticated') and has_schema_privilege(r.oid, n.oid, 'USAGE') and has_function_privilege(r.oid, p.oid, 'EXECUTE')) and p.prorettype not in ('trigger'::regtype, 'event_trigger'::regtype) as executable_by_api, (p.proconfig is not null and p.proconfig::text like '%search_path=%') as search_path_set, exists (select 1 from pg_depend d where d.classid = 'pg_proc'::regclass and d.objid = p.oid and d.deptype = 'e') as from_extension from pg_proc p join pg_namespace n on n.oid = p.pronamespace where p.prosecdef and n.nspname = 'public' order by 1, 2"
           finding:
             where: {executable_by_api: true, search_path_set: false, from_extension: false}
             severity: MEDIUM

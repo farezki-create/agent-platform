@@ -11,9 +11,11 @@ Rules come from agent-platform/policies/permissions-policy.yaml.
 Closed list: a command is accepted only when it is a plain list of words (no
 variable, substitution, home shortcut, chaining nor redirection) and when each
 of its options is in `shell_options`. Everything else is refused, including
-harmless commands: the agent writes them more simply. What a search or a patch
-would print is not guessed: the same command, limited to file names, is run,
-and any doubt about its answer is a refusal.
+harmless commands: the agent writes them more simply. What cannot be known for
+certain is not predicted, it is refused: patches in `git log`, searches in the
+history, options that choose the files of a patch, wildcards on hidden names,
+filters other than `*.ts`. For the rest (a diff, a commit, a search) the names
+of the files are listed first, and any doubt about them is a refusal.
 Known limits: a value copied into an ordinary file is not recognised, and a
 count or a list of matching files says something about a withheld file.
 
@@ -168,6 +170,8 @@ def lex(command: str) -> list[list[Word]]:
                 raise Refused("word starting with a wildcard (write ./* or quote it)")
             if pattern.endswith("*"):  # one level in bash, every level in zsh
                 raise Refused("** is not read the same way by every shell: name the folder, or use find")
+            if text.rpartition("/")[2].startswith("."):  # .* is also . and .. for some shells
+                raise Refused("wildcard on a hidden name: write the whole name")
             text += c
             pattern += c
             wild = True
@@ -197,10 +201,12 @@ class Command:
     def values(self, *names: str) -> list[str]:
         return [o[1] for o in self.options if o[0] in names]
 
-    def words(self, *extra: str, without: frozenset = frozenset(), args: list[str] | None = None) -> list[str]:
-        """The command again, with `extra` options first and some options left out."""
-        kept = [w for name, _, words in self.options if name not in without for w in words]
-        return [*self.base, *extra, *kept, *(self.args if args is None else args), *(["--", *self.paths] if self.cut else [])]
+    def words(self, *extra: str) -> list[str]:
+        """The command again, with `extra` options first."""
+        return [*self.base, *extra, *(w for o in self.options for w in o[2]), *self.places()]
+
+    def places(self) -> list[str]:
+        return [*self.args, *(["--", *self.paths] if self.cut else [])]
 
 
 def matches(word: Word, cwd: Path) -> list[str]:
@@ -223,10 +229,13 @@ def parse(words: list[Word], profile: dict, cwd: Path) -> Command:
     specs = profile.get("shell_options", {})
     texts = [w.text for w in words]
     if texts[0] in ("python3", "python") and len(texts) > 1:
-        script = Path(os.path.normpath(cwd / texts[1]))
-        if script.resolve().parent == aplib.SCRIPTS_DIR.resolve():  # the platform itself, not a copy in the reviewed repository
+        try:
+            script = (cwd / texts[1]).resolve()  # the file python3 opens: links first, then `..`
+        except (OSError, RuntimeError, ValueError):
+            script = Path("/")
+        if ".." not in Path(texts[1]).parts and script.parent == aplib.SCRIPTS_DIR.resolve():
             texts[:2] = ["python3", f"agent-platform/scripts/{script.name}"]
-        else:
+        else:  # for example a copy of the platform in the reviewed repository
             raise Refused(f"only the scripts of the platform may run, by their path: {aplib.SCRIPTS_DIR}/")
     name = next((" ".join(texts[:n]) for n in (3, 2, 1) if len(texts) >= n and " ".join(texts[:n]) in specs), None)
     if name is None:
@@ -328,20 +337,18 @@ def _key(path: str) -> str:
 
 
 class Withheld:
-    def __init__(self, cwd: Path, session: str = ""):
-        self.cwd, self.session = cwd, session
+    def __init__(self, cwd: Path):
+        self.cwd = cwd
         top = _git(cwd, "rev-parse", "--show-toplevel")
         self.root = Path(top.strip()).resolve() if top else cwd
         self.listed: set[str] = set()   # withheld by the map of the audit
         self.sorted: set[str] = set()   # seen by the map and not withheld
         self.data_rule = False          # during an audit, a file the map does not know is judged by its name
-        self.live = False               # the outputs of this session may hold production logs, not cleaned
         audit_map = self.root / ".agent-reports/audit/app-map.json"
         if not os.path.lexists(audit_map):
             return
         try:
             m = json.loads(audit_map.read_text(encoding="utf-8"))
-            self.live = bool(m.get("live"))
             if (audit_map.parent / "closed").is_file():  # this audit is over (audit-report.py, map-app.py --close)
                 return
             self.listed = {_key(e["path"]) for e in m["excluded"] if e.get("withheld")}
@@ -381,16 +388,13 @@ class Withheld:
                    for p in self._forms(path))
 
     def outside(self, path: str) -> bool:
-        """Neither in the repository, nor in the platform, nor a tool output saved by this session. A path that does
-        not exist is judged in the same way: it may exist when the command runs (/proc/<number>)."""
+        """Neither in the repository nor in the platform. A path that does not exist is judged in the same way: it may
+        exist when the command runs (/proc/<number>). The outputs saved by the coding tool are outside: they may hold
+        production logs, not cleaned."""
         if self._special(path):
             return True
         real = self._forms(path)[-1]
-        if real.is_relative_to(self.root) or real.is_relative_to(aplib.PLATFORM_DIR.resolve()):
-            return False
-        projects = (Path.home() / ".claude/projects").resolve()
-        return self.live or not (self.session and real.is_relative_to(projects)
-                    and (self.session, "tool-results") in zip(real.parts, real.parts[1:]))
+        return not (real.is_relative_to(self.root) or real.is_relative_to(aplib.PLATFORM_DIR.resolve()))
 
     def _special(self, path: str) -> bool:
         """The path, or a link on its way, names a place that depends on the process that reads it."""
@@ -414,7 +418,8 @@ class Withheld:
         return self.outside_error(path)
 
     def outside_error(self, path: str) -> str | None:
-        return f"{path[-120:]!r} is outside the repository under review" if self.outside(path) else None
+        return (f"{path[-120:]!r} is outside the repository under review (an output too long to be shown is not read "
+                "again: narrow the command)") if self.outside(path) else None
 
     def _skipped(self, folder: Path) -> bool:
         """A folder that ripgrep does not enter: ignored by git, and no other file of rules brings it back."""
@@ -453,24 +458,18 @@ def _git(cwd: Path, *args: str) -> str | None:
     return res[1] if res and res[0] == 0 else None
 
 
-# The Grep tool filters files its own way. Only filters that are certain to leave a file out are taken into
-# account: `*.ts`, `src/**/*.{ts,md}`, and the types below, with every extension ripgrep gives them.
-_SIMPLE_GLOB = re.compile(r"[^,{}!\[\]\\]*\*\.(\w+|\{\w+(?:,\w+)*\})")
+# The Grep tool filters files its own way. The only filters accepted are those certain to leave a file out:
+# `*.ts`, `**/*.{ts,md}`, and the types below, with every extension ripgrep gives them.
+_SIMPLE_GLOB = re.compile(r"(?:\*\*/)?\*\.(\w+|\{\w+(?:,\w+)*\})")
 _TYPES = {"ts": "ts tsx mts cts", "js": "js jsx mjs cjs vue", "py": "py pyi", "go": "go", "rust": "rs", "css": "css scss",
           "php": "php php3 php4 php5 php7 php8 pht phtml", "html": "htm html ejs"}
 
 
-def glob_extensions(patterns: str) -> set[str] | None:
-    """Extensions of the files these patterns can select (None: any file)."""
-    found: set[str] = set()
-    for p in patterns.split():
-        if p.startswith("!"):  # only leaves files out
-            continue
-        m = _SIMPLE_GLOB.fullmatch(p)
-        if not m:
-            return None
-        found |= set(m.group(1).strip("{}").lower().split(","))
-    return found or None
+def glob_extensions(pattern: str) -> set[str]:
+    """Extensions of the files this pattern can select."""
+    if m := _SIMPLE_GLOB.fullmatch(pattern):
+        return set(m.group(1).strip("{}").casefold().split(","))
+    raise Refused(f"filter {pattern[:60]!r}: write *.ts or *.{{ts,md}}, and name the folder with path")
 
 
 def _search_error(w: Withheld, folders: list[str], only: list[set[str]]) -> str | None:
@@ -480,7 +479,7 @@ def _search_error(w: Withheld, folders: list[str], only: list[set[str]]) -> str 
         if found is None:
             return "too many files below this folder: search in a narrower one"
         for f in found:
-            if all(Path(f).suffix.lstrip(".").lower() in exts for exts in only):
+            if all(f.rpartition(".")[2].casefold() in exts for exts in only):  # `*.env` also selects `.env`
                 return f"this search could read {f!r}, withheld from reviewers; {HOW}"
     return None
 
@@ -488,13 +487,9 @@ def _search_error(w: Withheld, folders: list[str], only: list[set[str]]) -> str 
 # --------------------------------------------------------------------------- #
 # What each command would print
 # --------------------------------------------------------------------------- #
-PATCH = frozenset("-p -u --patch -U --unified -W --function-context --word-diff --color-words --cc -c -m".split())
+PATCH = frozenset("-p -u --patch -U --unified -W --function-context --word-diff --color-words".split())
 SUMMARY = frozenset("-s --no-patch --stat --numstat --shortstat --dirstat --compact-summary --summary --raw --name-only --name-status".split())
-# left out of the listing of the files of a patch; -c, --cc and -m stay: they say how a merge is read
-NOT_IN_LISTING = ((PATCH - {"-c", "--cc", "-m"}) | SUMMARY | frozenset(
-    "-M --find-renames --no-renames --relative --no-relative --exit-code --quiet --diff-filter --graph --oneline --pretty --format "
-    "--color --no-color --decorate --no-decorate --abbrev --abbrev-commit --no-abbrev-commit --full-index -z -a --text "
-    "--left-right --source".split()))
+SIDES = ("--cached", "--staged", "--merge-base")  # what `git diff` compares: the only options its listing needs
 NAMES = {"grep": ("-l", "-L", "-c", "-q", "--files-with-matches", "--files-without-match", "--count", "--quiet", "--silent"),
          "rg": ("-l", "-c", "-q", "--files", "--files-with-matches", "--files-without-match", "--count", "--count-matches", "--quiet"),
          "git grep": ("-l", "-L", "-c", "-q", "--files-with-matches", "--name-only", "--files-without-match", "--count", "--quiet")}
@@ -533,7 +528,8 @@ def object_error(w: Withheld, arg: str, trees: bool = False) -> tuple[str | None
 
 
 def patch_error(cmd: Command, w: Withheld) -> str | None:
-    """git diff, log and show: every file of the patch, as git itself lists them."""
+    """git diff and show: every file of the patch, as git itself lists them. None of the options of the command is
+    repeated, except those that say what is compared: the others only change how a patch is written."""
     sub = cmd.base[1]
     if sub == "diff":
         for x in (*cmd.args, *cmd.paths):  # two paths outside the repository: git compares them without being asked
@@ -541,24 +537,24 @@ def patch_error(cmd: Command, w: Withheld) -> str | None:
                 return why
     if any(re.search(r"%[-+ ]*G", v) for v in cmd.values("--format", "--pretty")):
         return "%G... starts the program that checks signatures"
+    if sub == "log":
+        return None  # messages, names and figures: its options print no patch
     if sub == "show" and any(object_type(w, a) in ("blob", "tree") for a in cmd.args):
         if cmd.options or cmd.cut or any(object_type(w, a) not in ("blob", "tree") for a in cmd.args):
             return "write git show <commit>:<path> alone, without option nor commit"
         return next(filter(None, (object_error(w, a, trees=True)[0] for a in cmd.args)), None)
-    commits = []
     for arg in cmd.args:
         why, blob = object_error(w, arg)
         if why:
             return why
         if blob:
             return "compare a file with: git diff <commit> <commit> -- <path>"
-        commits.append(arg)
-    if not cmd.has(*PATCH) and (sub == "log" or cmd.has(*SUMMARY)):
+    if cmd.has(*SUMMARY) and not cmd.has(*PATCH):
         return None
-    extra = ["--no-color", "--name-only", "-z", "--no-renames", "--no-relative"] + ([] if sub == "diff" else ["--format="])
-    if cmd.has("-S", "-G"):
-        extra.append("--pickaxe-all")
-    out = _git(w.cwd, *cmd.words(*extra, without=NOT_IN_LISTING, args=commits)[1:])
+    listing = ["--name-only", "-z", "--no-color", "--no-ext-diff", "--no-renames", "--no-relative"]
+    # -m: every file of a merge, not only those the merge itself changed
+    listing += ["--format=", "-m"] if sub == "show" else [o[0] for o in cmd.options if o[0] in SIDES]
+    out = _git(w.cwd, sub, *listing, *cmd.places())
     if out is None:
         return "the files of this patch cannot be listed: check the commits and paths it names (git rev-parse --verify <name>)"
     for f in filter(None, (x.strip("\n") for x in out.split("\0"))):
@@ -611,8 +607,6 @@ def search_error(cmd: Command, w: Withheld, piped: bool) -> str | None:
     else:
         res = _run(w.cwd, cmd.words("--color=never", "-l", "--null"))
         if res is None:  # the shell of the agent may have it, not the guard
-            if cmd.has("-u", "-.", "--hidden", "--unrestricted", *(o[0] for o in cmd.options if o[0].startswith("--no-ignore"))):
-                return "ripgrep is not available to the guard: search without hidden or ignored files"
             return _search_error(w, places or ["."], [])
     if res is None or res[0] not in (0, 1):
         return "this search cannot be checked: check the pattern, the commits and the paths it names"
@@ -693,12 +687,13 @@ def tool_error(tool: str, tool_input: dict, w: Withheld) -> str | None:
         return why
     if (w.cwd / path).is_file() or (tool_input.get("output_mode") in (None, "files_with_matches", "count") and tool == "Grep"):
         return None
-    only = [glob_extensions(str(tool_input.get(k) or "")) for k in ("glob", "include")]
-    only.append(set(_TYPES.get(str(tool_input.get("type")), "").split()))
-    return _search_error(w, [path], [exts for exts in only if exts])
+    only = [glob_extensions(str(tool_input[k])) for k in ("glob", "include") if tool_input.get(k)]
+    if exts := _TYPES.get(str(tool_input.get("type"))):
+        only.append(set(exts.split()))
+    return _search_error(w, [path], only)
 
 
-def check_command(command: str, profile: dict, cwd: Path | None = None, session: str = "") -> tuple[bool, str]:
+def check_command(command: str, profile: dict, cwd: Path | None = None) -> tuple[bool, str]:
     cwd = (cwd or Path.cwd()).resolve()
     try:
         segments = lex(command.strip())
@@ -707,7 +702,7 @@ def check_command(command: str, profile: dict, cwd: Path | None = None, session:
             if pat := next((p for p in profile.get("shell_deny", []) if fnmatch.fnmatchcase(line, p)), None):
                 raise Refused(f"command denied by policy ({pat})")
         commands = [parse(words, profile, cwd) for words in segments]  # nothing is run before all are accepted
-        withheld = Withheld(cwd, session)
+        withheld = Withheld(cwd)
         for n, cmd in enumerate(commands):
             if why := content_error(cmd, withheld, piped=n > 0):
                 raise Refused(why)
@@ -720,20 +715,19 @@ def decide(event: dict, profile: dict) -> tuple[bool, str]:
     tool = event.get("tool_name", "")
     tool_input = event.get("tool_input") or {}
     cwd = Path(event.get("cwd") or Path.cwd())
-    session = str(event.get("session_id") or "")
     if tool in WRITE_TOOLS:
         return False, f"tool {tool} is forbidden for review agents (read-only)"
     if tool in SHELL_TOOLS | READ_TOOLS | SEARCH_TOOLS | LIST_TOOLS and (why := parameter_error(tool, tool_input)):
         return False, why
     if tool in SHELL_TOOLS:
-        return check_command(str(tool_input.get("command", "")), profile, cwd, session)
+        return check_command(str(tool_input.get("command", "")), profile, cwd)
     if tool in {"WebFetch", "WebSearch", "webfetch", "websearch"} and profile.get("network") == "deny":
         return False, "network access is forbidden for review agents"
     if tool.startswith("mcp__"):
         return False, "connectors are forbidden for review agents (they may reach production)"
     if tool in READ_TOOLS | SEARCH_TOOLS | LIST_TOOLS:
         try:
-            why = tool_error(tool, tool_input, Withheld(cwd.resolve(), session))
+            why = tool_error(tool, tool_input, Withheld(cwd.resolve()))
         except Refused as exc:
             why = str(exc)
         if why:

@@ -23,6 +23,7 @@ from __future__ import annotations
 import argparse
 import datetime as dt
 import json
+import mmap
 import re
 import shutil
 import sys
@@ -186,15 +187,21 @@ def read_text(path: Path) -> str | None:
 
 
 MAX_SCANNED = 5_000_000
+RX_CONFIG_VALUES = re.compile(r"(?i)\.(ya?ml|properties|ini|conf|cfg|toml|sh|env[\w.-]*)$|(^|/)([\w.-]*dockerfile[\w.-]*|\.?envrc?[\w.-]*)$")
 
 
 def has_private_key(path: Path) -> bool:
-    """In any file, even binary or too large to be given to a reviewer."""
+    """In any file, even binary or too large to be given to a reviewer (mapped, not loaded)."""
     try:
-        data = path.read_bytes()
-    except OSError:
-        return False
-    return b"PRIVATE KEY" in data and bool(aplib.PEM_BODY.search(data.decode("latin-1")))
+        with path.open("rb") as f, mmap.mmap(f.fileno(), 0, access=mmap.ACCESS_READ) as data:
+            at = data.find(b"PRIVATE KEY")
+            while at >= 0:
+                if aplib.PEM_BODY.search(data[max(0, at - 60):at + 4000].decode("latin-1")):
+                    return True
+                at = data.find(b"PRIVATE KEY", at + 1)
+    except (OSError, ValueError):  # ValueError: empty file
+        pass
+    return False
 
 
 class SecretPatterns:
@@ -202,13 +209,17 @@ class SecretPatterns:
 
     def __init__(self, policy: dict):
         # a header alone is code that handles keys: has_private_key() looks for the key itself
+        more = policy.get("possible_secret_patterns", [])
         self.patterns = [re.compile(p["regex"]) for p in policy["secret_patterns"] if p["id"] != "private-key"]
+        self.patterns += [re.compile(p["regex"]) for p in more if not p.get("config")]
+        self.in_config = self.patterns + [re.compile(p["regex"]) for p in more if p.get("config")]
         self.allowed = policy.get("secret_scan_allowlist_paths", [])
 
     def lines(self, rel: str, text: str) -> list[int]:
         if aplib.match_any(rel, self.allowed):
             return []
-        return [n for n, line in enumerate(text.splitlines(), start=1) if any(p.search(line) for p in self.patterns)]
+        patterns = self.in_config if RX_CONFIG_VALUES.search(rel) else self.patterns
+        return [n for n, line in enumerate(text.splitlines(), start=1) if any(p.search(line) for p in patterns)]
 
 
 def list_files(root: Path) -> dict[str, str]:
@@ -228,7 +239,8 @@ def is_generated(text: str, markers: list[str]) -> bool:
 
 
 def scan(root: Path, policy: dict, ai_globs: list[str] | None = None,
-         include_data: bool = False, secrets: SecretPatterns | None = None) -> tuple[list[dict], list[dict]]:
+         include_data: bool = False, secrets: SecretPatterns | None = None,
+         accepted: frozenset = frozenset()) -> tuple[list[dict], list[dict]]:
     """(auditable files with their text, excluded files with the reason).
 
     An excluded file that is source code, configuration, SQL or
@@ -238,7 +250,8 @@ def scan(root: Path, policy: dict, ai_globs: list[str] | None = None,
     the user's agreement: data files (include_data), and .env, key and
     credentials files (never). They are looked for first: a file of an
     excluded folder is not in a lot, but a reviewer could open it.
-    `secret_lines`: lines where the secret scan of the platform matches.
+    `secret_lines`: lines where a secret may be written; the files that the
+    user `accepted` by their name are read all the same.
     """
     exc = policy["exclude"]
     max_bytes = int(exc.get("max_file_bytes", 400_000))
@@ -272,14 +285,15 @@ def scan(root: Path, policy: dict, ai_globs: list[str] | None = None,
             continue
         if not include_data and aplib.is_data(rel, size):
             exclude(rel, "data file, not given to a model without the user's agreement",
-                    source and Path(rel).suffix.lower() not in aplib.DATA_EXT - {".tfvars"}, withheld=True)
+                    source and Path(rel).suffix.lower() in (".json", ".sql", ".xml", ".tfvars"), withheld=True)
             continue
+        given = kind not in ("docs", "asset") and not aplib.match_any(rel, exc.get("derived_paths", []))  # to a reviewer
         if has_private_key(path):
-            exclude(rel, "holds a private key: only the secret scan reads it", source, withheld=True)
+            exclude(rel, "holds a private key: only the secret scan reads it", given, withheld=True)
             continue
         text = None if kind == "asset" or size > MAX_SCANNED else read_text(path)
-        if text is not None and secrets and (lines := secrets.lines(rel, text)):
-            exclude(rel, "possible secret, not given to a model without the user's agreement", source, withheld=True)
+        if text is not None and secrets and rel not in accepted and (lines := secrets.lines(rel, text)):
+            exclude(rel, "possible secret, not given to a model without the user's agreement", given, withheld=True)
             excluded[-1]["secret_lines"] = lines[:20]
             continue
         if pat:
@@ -306,6 +320,9 @@ def scan(root: Path, policy: dict, ai_globs: list[str] | None = None,
             files.append({**d, "kind": "other"})
         else:
             exclude(d["path"], "documentation (inventoried, not reviewed as code)")
+    for e in excluded:
+        if e.get("withheld") and e["path"].rsplit("/", 1)[-1] in named:
+            e["unread_source"] = True
     return sorted(files, key=lambda f: f["path"]), sorted(excluded, key=lambda e: e["path"])
 
 
@@ -501,7 +518,7 @@ def _bare(name: str) -> str:
 def sql_events(text: str) -> list[tuple[int, str, str, str]]:
     """(position, event, table, policy name or new full name of the table) of a SQL file, in the order of the statements."""
     text = RX_DOWN.sub(lambda m: " " * len(m.group(0)), text)
-    text = aplib.blank_sql_comments(text)
+    text = aplib.blank_sql_comments(text, literals=True)
     ev = [(m.start(), "create", _ident(m.group(1)), "") for m in RX_TABLE.finditer(text)]
     ev += [(m.start(), "drop", _ident(t), "") for m in RX_DROP_TABLE.finditer(text) for t in RX_NAME.findall(m.group(1))]
     ev += [(m.start(), "rename", t := _ident(m.group(1)), f"{t.partition('.')[0]}.{_bare(m.group(2))}") for m in RX_RENAME.finditer(text)]
@@ -623,15 +640,17 @@ def inventory(files: list[dict], excluded: list[dict], deps: set[str]) -> dict:
 
 # --------------------------------------------------------------------------- #
 def build(root: Path, live: bool = False, commit: str | None = None, include_data: bool = False,
-          include_flagged: bool = False) -> dict:
+          include_flagged: list[str] | None = None) -> dict:
     commit = aplib.commit_sha(root, commit or "HEAD")
     paths = aplib.audit_paths(root)
     policy = aplib.load_yaml(paths["audit_policy"])
     review_policy = aplib.load_review_policy(paths)
     known = {a["id"] for a in aplib.agents_for(aplib.load_yaml(paths["agents_registry"]), "audit")}
     ai = review_policy["routing"].get("conditional", {}).get("ai-llm-reviewer", {})
+    secrets = SecretPatterns(aplib.load_yaml(aplib.PLATFORM_DIR / "policies/security-policy.yaml"))
     files, excluded = scan(root, policy, ai.get("paths", []) + ai.get("uncertain_paths", []), include_data,
-                           None if include_flagged else SecretPatterns(aplib.load_yaml(aplib.PLATFORM_DIR / "policies/security-policy.yaml")))
+                           secrets, frozenset(include_flagged or []))
+    accepted = [f["path"] for f in files if f["path"] in set(include_flagged or []) and secrets.lines(f["path"], f["text"])]
     deps = dependency_names(files)
     for f in files:  # a dependency declared in a manifest counts as an import by that manifest
         f["imports"] = deps if MANIFESTS.search(f["path"]) else imports_of(f["text"])
@@ -654,7 +673,7 @@ def build(root: Path, live: bool = False, commit: str | None = None, include_dat
         "commit_sha": commit,
         "live": bool(live),
         "data_included": bool(include_data),
-        "flagged_included": bool(include_flagged),
+        "flagged_included": accepted,
         # data files, given to the reviewers or not; then test data, always given
         "data_files": sorted([f["path"] for f in files if aplib.is_data(f["path"], f["bytes"])]
                              + [e["path"] for e in excluded if e["reason"].startswith("data file")]),
@@ -753,7 +772,8 @@ def to_markdown(m: dict) -> str:
     if flagged := [e for e in withheld if e.get("secret_lines")]:
         out += ["", f"## Secret possible ({len(flagged)})", "",
                 "Le secret est à changer s'il est vrai. Ces fichiers ne sont lus par personne, sauf si l'utilisateur accepte que "
-                "leur contenu parte au fournisseur du modèle (`--include-flagged`) :", ""]
+                "leur contenu parte au fournisseur du modèle (`--include-flagged <fichier>`, un par fichier accepté). "
+                "Seules des formes connues sont repérées :", ""]
         out += [f"- {json.dumps(e['path'], ensure_ascii=False)}, ligne(s) {', '.join(map(str, e['secret_lines'][:5]))}" for e in flagged[:40]]
         if len(flagged) > 40:
             out.append(f"- … et {len(flagged) - 40} autres (`excluded`, champ `secret_lines`)")
@@ -770,8 +790,8 @@ def main(argv=None) -> int:
                     help="with --out: first remove the reports, evidence and lots of the previous audit (its history stays)")
     ap.add_argument("--include-data", action="store_true",
                     help="the USER accepted, in the conversation, that the data files of the repository are read by the model")
-    ap.add_argument("--include-flagged", action="store_true",
-                    help="the USER accepted that the files where a secret may be written are read by the model")
+    ap.add_argument("--include-flagged", action="append", default=[], metavar="PATH",
+                    help="the USER accepted that this file, where a secret may be written, is read by the model (repeat for each file)")
     ap.add_argument("--close", type=Path, metavar="DIR", help="only mark the audit of this folder as over, if there is one")
     ap.add_argument("--markdown", action="store_true", help="print a summary instead of the JSON")
     args = ap.parse_args(argv)
@@ -796,6 +816,9 @@ def main(argv=None) -> int:
         result = build(root, live=args.live, commit=args.commit, include_data=args.include_data, include_flagged=args.include_flagged)
     except UnknownAgent as exc:
         print(f"map-app: the audit policy names an unknown reviewer: {exc}", file=sys.stderr)
+        return 3
+    if unknown := sorted(set(args.include_flagged) - set(result["flagged_included"])):
+        print(f"map-app: --include-flagged names a file that is not waiting for an agreement: {', '.join(unknown)}", file=sys.stderr)
         return 3
     result["started_at"] = dt.datetime.now(dt.timezone.utc).strftime("%Y-%m-%dT%H%M%SZ")  # identifies this audit
     text = aplib.dump_json(result)

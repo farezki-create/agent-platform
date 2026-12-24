@@ -56,7 +56,7 @@ class WithheldFiles(unittest.TestCase):
         for cmd in ["cat src/a.ts", "grep -rn process.env src", "grep -rn KEY . --include=*.ts", "rg KEY src",
                     "git grep -n KEY -- src", "git grep -n KEY -- '*.ts'", "git grep -l KEY", "grep -rl KEY .", "ls -la", "git ls-files",
                     "find . -name .env", "git status --short", "git diff --stat HEAD~1", "git diff --name-only HEAD~1", "git log --oneline",
-                    "git diff HEAD~1 -- src", "git show HEAD:src/a.ts", "git show HEAD -- src/a.ts", "git log -p -- src",
+                    "git diff HEAD~1 -- src", "git show HEAD:src/a.ts", "git show HEAD -- src/a.ts", "git log --stat -- src",
                     "git diff HEAD~1 -- . ':(exclude).env' ':(exclude).envrc' ':(exclude)certs' ':(exclude)seeds'", "git show HEAD~1"]:
             with self.subTest(cmd=cmd):
                 self.assertEqual(guard.check_command(cmd, PROFILE, self.dir), (True, "allowed"))
@@ -112,9 +112,10 @@ class WithheldFiles(unittest.TestCase):
         self.assertTrue(ok("Read", file_path=f"{self.dir}/src/a.ts"))
         for ti in ({}, {"path": ".env"}, {"path": "certs"}, {"glob": "*.{ts,key}"}, {"type": "csv"},
                    {"glob": "*.ts,*.key"}, {"glob": "*.{test,server}.{ts,key}"}, {"glob": "s*.{key,ts}"}, {"type": "tf"}, {"type": "json"},
-                   {"glob": "!*.key"}, {"glob": "*.ts !*.key *.csv"}, {"glob": "**"}, {"path": "~/x"}):
+                   {"glob": "!*.key"}, {"glob": "*.ts !*.key *.csv"}, {"glob": "**"},
+                   {"glob": "*.env"}, {"glob": "**/*.env"}, {"glob": "*.{ts,env}"}, {"glob": "*.envrc"}, {"glob": "src/**/*.ts"}, {"glob": "node_modules/**/*.ts"}, {"glob": ".git/*.ts"}, {"path": "~/x"}):
             self.assertFalse(ok("Grep", pattern="KEY", output_mode="content", **ti), ti)
-        for ti in ({"path": "src"}, {"glob": "*.ts"}, {"glob": "**/*.{ts,md}"}, {"type": "ts"}, {"glob": "src/**/*.ts !*.d.ts"}):
+        for ti in ({"path": "src"}, {"glob": "*.ts"}, {"glob": "**/*.{ts,md}"}, {"type": "ts"}):
             self.assertTrue(ok("Grep", pattern="KEY", output_mode="content", **ti), ti)
         self.assertTrue(ok("Grep", pattern="KEY"))
         for ti in ({"pattern": "/etc/*"}, {"pattern": "../*"}, {"pattern": "*", "path": "/etc"}, {"pattern": "~/*"}, {"pattern": "/*"}):
@@ -131,7 +132,7 @@ class WithheldFiles(unittest.TestCase):
                     "grep -rn KEY src none", "git grep KEY nothere -- src"]:
             with self.subTest(cmd=cmd):
                 self.assertFalse(guard.check_command(cmd, PROFILE, self.dir)[0])
-        for cmd in ["git diff -U0 HEAD~1 -- src", "git log -SKEY --oneline", "git log -n 3 --oneline", "git show HEAD:src", "git show HEAD:src/a.ts HEAD:src/b.ts"]:
+        for cmd in ["git diff -U0 HEAD~1 -- src", "git log -n 3 --oneline", "git show HEAD:src", "git show HEAD:src/a.ts HEAD:src/b.ts"]:
             with self.subTest(cmd=cmd):
                 self.assertEqual(guard.check_command(cmd, PROFILE, self.dir), (True, "allowed"))
 
@@ -152,14 +153,54 @@ class WithheldFiles(unittest.TestCase):
             with unittest.mock.patch.object(guard, "_run", lambda cwd, argv, a=answer: a if argv[0] == "grep" else real(cwd, argv)):
                 self.assertFalse(guard.check_command("grep -rn KEY src", PROFILE, self.dir)[0], answer)
 
-    def test_tool_outputs_of_this_session_only(self):
+    def test_outputs_saved_by_the_tool_are_never_read(self):
         with tempfile.TemporaryDirectory() as home, unittest.mock.patch.object(guard.Path, "home", lambda: Path(home)):
-            for session in ("mine", "other"):
-                f = Path(home) / f".claude/projects/p/{session}/tool-results/x.txt"
-                f.parent.mkdir(parents=True)
-                f.write_text("x")
-                ok = guard.decide({"tool_name": "Read", "tool_input": {"file_path": str(f)}, "cwd": str(self.dir), "session_id": "mine"}, PROFILE)[0]
-                self.assertEqual(ok, session == "mine")
+            f = Path(home) / ".claude/projects/p/mine/tool-results/x.txt"
+            f.parent.mkdir(parents=True)
+            f.write_text("x")
+            event = {"tool_name": "Read", "tool_input": {"file_path": str(f)}, "cwd": str(self.dir), "session_id": "mine"}
+            self.assertFalse(guard.decide(event, PROFILE)[0])  # they may hold production logs, not cleaned
+
+    def test_what_cannot_be_foreseen_is_refused(self):
+        for cmd in ("git log -p -n 1 --diff-filter=D", "git log -p -- src", "git log -U3", "git log -W", "git log --word-diff", "git log --cc", "git log -m",
+                    "git log -SKEY --oneline", "git log -GKEY", "git diff -GKEY --text HEAD~1", "git diff -SKEY HEAD~1", "git diff --diff-filter=M HEAD~1 -- src",
+                    "git show --diff-filter=D HEAD", "git diff --text HEAD~1", "git diff --relative HEAD~1", "ls -LR .", "ls -L src",
+                    "grep -rn KEY .*", "grep -rn KEY .?", "grep -r KEY src/.*", "ls .*", "cat src/.*/x", "rg --hidden KEY src", "rg --no-ignore KEY src"):
+            with self.subTest(cmd=cmd):
+                self.assertFalse(guard.check_command(cmd, PROFILE, self.dir)[0])
+
+    def test_a_binary_mark_does_not_hide_a_file_of_a_patch(self):
+        with tempfile.TemporaryDirectory() as d:
+            top = Path(d).resolve()
+            for cmd in (["init", "-q"], ["config", "user.email", "t@example.com"], ["config", "user.name", "t"]):
+                run(["git", *cmd], cwd=top)
+            (top / ".gitattributes").write_text(".env binary\n")
+            (top / ".env").write_text("A=1\n")
+            run(["git", "add", "-A"], cwd=top)
+            run(["git", "commit", "-qm", "a"], cwd=top)
+            (top / ".env").write_text("A=2  \n")
+            for cmd in ("git diff", "git diff -w", "git diff --stat -p", "git show", "git show -w HEAD"):
+                self.assertFalse(guard.check_command(cmd, PROFILE, top)[0], cmd)
+
+    def test_every_file_of_a_merge_is_seen(self):
+        with tempfile.TemporaryDirectory() as d:
+            top = Path(d).resolve()
+            def git(*args):
+                run(["git", *args], cwd=top)
+            git("init", "-q", "-b", "main")
+            git("config", "user.email", "t@example.com")
+            git("config", "user.name", "t")
+            (top / "a.txt").write_text("a\n")
+            git("add", "-A")
+            git("commit", "-qm", "a")
+            git("checkout", "-qb", "other")
+            (top / ".env").write_text("A=1\n")
+            git("add", "-A")
+            git("commit", "-qm", "b")
+            git("checkout", "-q", "main")
+            git("merge", "-q", "--no-ff", "-m", "m", "other")
+            self.assertFalse(guard.check_command("git show HEAD", PROFILE, top)[0])
+            self.assertTrue(guard.check_command("git show HEAD -- a.txt", PROFILE, top)[0])
 
     def test_data_files_the_map_does_not_know(self):
         with tempfile.TemporaryDirectory() as d:
@@ -247,31 +288,13 @@ class WithheldFiles(unittest.TestCase):
             (top / "node_modules/p").mkdir(parents=True)
             (top / "node_modules/p/.env").write_text("KEY=1")
             (top / "a.ts").write_text("KEY")
-            real = guard._run
             def grep():
                 return guard.decide({"tool_name": "Grep", "tool_input": {"pattern": "KEY", "output_mode": "content"}, "cwd": d}, PROFILE)[0]
             self.assertFalse(grep())
             (top / ".gitignore").write_text("node_modules/\n")
             self.assertTrue(grep())
-            with unittest.mock.patch.object(guard, "_run", lambda cwd, argv: None if argv[0] == "rg" else real(cwd, argv)):
-                self.assertTrue(guard.check_command("rg KEY", PROFILE, top)[0])
-                for option in ("--hidden", "--no-ignore", "-u"):
-                    self.assertFalse(guard.check_command(f"rg {option} KEY", PROFILE, top)[0], option)
             (top / ".ignore").write_text("!node_modules\n")
             self.assertFalse(grep())
-
-    def test_production_logs_kept_by_the_tool(self):
-        with tempfile.TemporaryDirectory() as d, unittest.mock.patch.object(guard.Path, "home", lambda: Path(d) / "home"):
-            repo = Path(d).resolve() / "repo"
-            f = Path(d).resolve() / "home/.claude/projects/p/s1/tool-results/x.txt"
-            for p in (f.parent, repo / ".agent-reports/audit"):
-                p.mkdir(parents=True)
-            f.write_text("x")
-            run(["git", "init", "-q"], cwd=repo)
-            for live in (False, True):
-                (repo / ".agent-reports/audit/app-map.json").write_text(json.dumps({"commit_sha": "0", "live": live, "excluded": [], "lots": []}))
-                ok = guard.decide({"tool_name": "Read", "tool_input": {"file_path": str(f)}, "cwd": str(repo), "session_id": "s1"}, PROFILE)[0]
-                self.assertEqual(ok, not live)
 
 
 class GuardTests(unittest.TestCase):
@@ -324,7 +347,7 @@ class GuardTests(unittest.TestCase):
                 self.assertFalse(self.ok(cmd))
 
     def test_usual_reading_is_not_hindered(self):
-        for cmd in ["git log --oneline -SOPEN", "git grep -n -e TODO", "git grep -eTODO -- src", "sort -k2 -t, a", "sort -to a",
+        for cmd in ["git log --oneline --grep=OPEN", "git grep -n -e TODO", "git grep -eTODO -- src", "sort -k2 -t, a", "sort -to a",
                     "sort | uniq -c", "find . -name '*.ts'", "rg 'foo$' docs", "jq '{a: .b}' x.json", 
                     "ls -la ./*.md", "python3 agent-platform/scripts/detect-stack.py --markdown", "rg --heading xyzzy_absent docs"]:
             with self.subTest(cmd=cmd):
@@ -342,6 +365,19 @@ class GuardTests(unittest.TestCase):
             self.assertTrue(guard.check_command(f'python3 "{SCRIPTS}/detect-stack.py" --markdown', PROFILE, Path(d))[0])
             self.assertFalse(guard.check_command(
                 f"python3 agent-platform/scripts/detect-stack.py {SCRIPTS}/detect-stack.py", PROFILE, Path(d))[0])
+
+    def test_links_do_not_change_the_script_that_runs(self):
+        with tempfile.TemporaryDirectory() as d:
+            top = Path(d).resolve()
+            (top / "repo/far").mkdir(parents=True)
+            (top / "elsewhere/deep").mkdir(parents=True)
+            (top / "repo/d").symlink_to(top / "elsewhere/deep")
+            (top / "repo/detect-stack.py").symlink_to(SCRIPTS / "install.py")
+            (top / "repo/ok.py").symlink_to(SCRIPTS / "detect-stack.py")
+            (top / "repo/loop.py").symlink_to("loop.py")
+            for path in ("detect-stack.py", f"d/..{SCRIPTS}/detect-stack.py", f"{SCRIPTS}/../scripts/detect-stack.py", "loop.py"):
+                self.assertFalse(guard.check_command(f"python3 {path}", PROFILE, top / "repo")[0], path)
+            self.assertTrue(guard.check_command("python3 ok.py --markdown", PROFILE, top / "repo")[0])
 
     def test_write_tools_blocked_via_hook(self):
         for tool in ["Write", "Edit", "MultiEdit", "NotebookEdit"]:

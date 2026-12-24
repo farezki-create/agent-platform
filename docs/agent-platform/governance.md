@@ -25,8 +25,8 @@ Les preuves restent dans `.agent-reports/audit/live` jusqu'à l'audit suivant ou
 `live-evidence.py --purge`, que la commande propose à la fin : ne les gardez pas
 plus longtemps que nécessaire. Votre outil peut garder de son côté une copie **brute** des
 réponses des connecteurs (historique de la conversation, sous `~/.claude/projects` pour
-Claude Code) : ni le nettoyage ni `--purge` n'y touchent, supprimez-la vous-même. Les
-relecteurs n'y ont pas accès sous Claude Code après une collecte `live`. Le script ne sait pas quel fournisseur de modèle les
+Claude Code) : ni le nettoyage ni `--purge` n'y touchent, supprimez-la vous-même. Sous
+Claude Code, le garde-fou refuse aux relecteurs les sorties enregistrées par l'outil. Le script ne sait pas quel fournisseur de modèle les
 lit ni dans quel pays : c'est à vous de le vérifier avant de lancer `live`.
 
 **Outils des relecteurs** : lecture seule (git, recherche, `jq`). Les analyseurs
@@ -36,9 +36,12 @@ relecteurs lisent son rapport. `guard-readonly.py` fonctionne par liste fermée 
 une commande passe seulement si elle est faite de mots simples (ni variable, ni `~`,
 ni substitution) et si chacune de ses options figure dans `shell_options`
 (`permissions-policy.yaml`). Il refuse aussi les fichiers hors du dépôt, les `.env`,
-clés et données retenues, et les connecteurs MCP. Pour une recherche ou un patch, il
-relance la même commande limitée aux noms de fichiers et regarde ceux qui seraient
-affichés ; s'il ne peut pas lire cette liste avec certitude, il refuse. Pendant un audit,
+clés et données retenues, et les connecteurs MCP. Pour une recherche, un `git diff` ou un
+`git show`, il fait d'abord la liste des fichiers concernés ; s'il ne peut pas la lire avec
+certitude, il refuse. Ce qu'il ne peut pas prévoir est refusé d'office : patch dans
+`git log`, recherche dans l'historique (`-S`, `-G`), jokers sur un nom caché (`.e*`),
+fichiers cachés ou ignorés dans `rg`, filtres de Grep autres que `*.ts` ou `*.{ts,md}`.
+Pour l'historique : `git log --oneline -- <chemin>`, puis `git show <commit> -- <chemin>`. Pendant un audit,
 un fichier inconnu de la cartographie (ignoré par git, ou effacé depuis) est jugé
 d'après son nom, même si vous avez accepté la lecture des données : l'accord vaut pour
 les fichiers nommés. Ces restrictions durent jusqu'au rapport de l'audit, ou jusqu'à

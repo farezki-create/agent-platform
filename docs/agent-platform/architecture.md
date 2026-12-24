@@ -154,7 +154,7 @@ flowchart LR
 | Dépendances | `npm audit` tourne dans un dossier vide, sans la configuration du dépôt ni les clés de la session ; les autres manifestes sont nommés et rendent l'audit PARTIEL |
 | Règles | relecteurs, politiques et motifs de secrets viennent de la plateforme, jamais du dépôt audité ; ses exceptions ne s'appliquent qu'à la demande de l'utilisateur |
 | Rapports | l'agent et le lot attendus sont donnés par l'agent principal, pas par la réponse ; même schéma strict que les revues ; mauvais commit ou format invalide = lot non lu |
-| Notes | calculées par le script (`audit-policy.yaml#scoring`), jamais par un LLM ; un CRITICAL plafonne la note |
+| Notes | calculées par le script (`audit-policy.yaml#scoring`), jamais par un LLM ; un CRITICAL confirmé plafonne la lettre de la note globale (pas un CRITICAL « à vérifier », ni les points) |
 | Doublons | l'agent principal propose, le script vérifie : un fichier, relecteurs différents ; le constat le plus grave parle pour le groupe, tous les titres sont affichés |
 | Application en service | relevés par l'agent principal seulement, après confirmation ; SQL limité à une liste de tables système et de fonctions (`aplib.readonly_sql_errors`) ; connecteur déclaré en lecture seule par l'utilisateur exigé pour chaque source ; toute preuve non vérifiable est supprimée avant la lecture |
 

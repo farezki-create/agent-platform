@@ -43,7 +43,7 @@ Bonnes pratiques Git : périmètre d'une revue (base, merge-base, SHA), branches
 
 ## Outils autorisés
 
-- `git rev-parse`, `git merge-base`, `git diff`, `git log`, `git show`, `git blame`.
+- `git rev-parse`, `git merge-base`, `git diff`, `git log`, `git show`, `git blame`. Historique d'un fichier : `git log --oneline -- <chemin>`, puis `git show <commit> -- <chemin>` (pas de patch ni de recherche `-S`/`-G` dans `git log`).
 
 ## Contraintes
 

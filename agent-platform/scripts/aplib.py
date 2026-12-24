@@ -11,6 +11,7 @@ import json
 import os
 import re
 import subprocess
+import unicodedata
 import sys
 from pathlib import Path
 from typing import Any, Iterable
@@ -621,7 +622,9 @@ def readonly_sql_errors(sql: str, live_policy: dict) -> list[str]:
     return list(dict.fromkeys(errors))
 
 
-_SQL_SKIP = re.compile(r"'(?:[^']|'')*'|\"(?:[^\"]|\"\")*\"|--[^\n]*|/\*")
+_SQL_SKIP = re.compile(r"(?<!\w)[eE]'(?:[^'\\]|\\.|'')*'|'(?:[^']|'')*'|\"(?:[^\"]|\"\")*\"|--[^\n]*|/\*"
+                       r"|(?<![\w$])\$(?:[A-Za-z_]\w*)?\$", re.S)
+_SQL_DO = re.compile(r"(?i)\bdo\s+(?:language\s+\w+\s+)?\Z")
 _SQL_MARK = re.compile(r"/\*|\*/")
 
 
@@ -634,12 +637,29 @@ def sql_comment_end(sql: str, pos: int) -> int:
     return len(sql) if depth else pos
 
 
-def blank_sql_comments(sql: str) -> str:
-    """The same text, comments replaced by spaces (positions are kept)."""
+def blank_sql_comments(sql: str, literals: bool = False) -> str:
+    """The same text, comments replaced by spaces (positions are kept).
+
+    `literals`: also what is not executed by the file itself, strings and bodies of functions (not those of DO).
+    """
     out, pos = [], 0
     while m := _SQL_SKIP.search(sql, pos):
-        end = sql_comment_end(sql, m.end()) if m.group(0) == "/*" else m.end()
-        out += [sql[pos:m.start()], sql[m.start():end] if m.group(0)[0] in "'\"" else " " * (end - m.start())]
+        token, end = m.group(0), m.end()
+        kept = token
+        if token == "/*":
+            end = sql_comment_end(sql, end)
+            kept = ""
+        elif token.startswith("--"):
+            kept = ""
+        elif token[0] == "$":
+            close = sql.find(token, end)
+            body_end = len(sql) if close < 0 else close
+            end = body_end + (len(token) if close >= 0 else 0)
+            executed = not literals or bool(_SQL_DO.search(sql[max(0, m.start() - 60):m.start()]))
+            kept = token + blank_sql_comments(sql[m.end():body_end], literals) + sql[body_end:end] if executed else ""
+        elif literals and token[0] != '"':
+            kept = ""
+        out += [sql[pos:m.start()], kept or " " * (end - m.start())]
         pos = end
     return "".join(out) + sql[pos:]
 
@@ -665,28 +685,38 @@ _SECRET_NAME = re.compile(
 _SECRET_PATH = re.compile(r"(^|/)(\.docker/config\.json|\.kube/config)$")
 
 
+def _file_name(path: str) -> str:
+    """Name to compare: without case (as a disk that ignores it does), without the suffix of a backup."""
+    return _BACKUP.sub("", unicodedata.normalize("NFC", path.rsplit("/", 1)[-1]).casefold())
+
+
 def is_env_file(path: str) -> bool:
     """A .env file that may hold real values (not .env.example and the like)."""
-    name = _BACKUP.sub("", path.rsplit("/", 1)[-1].lower())
+    name = _file_name(path)
     return bool(_ENV_NAME.match(name)) and not _ENV_EXAMPLE.search(name)
 
 
 def is_secret_file(path: str) -> bool:
     """.env, private key or credentials file, by its name: never given to a reviewer."""
-    name = _BACKUP.sub("", path.rsplit("/", 1)[-1].lower())
-    return is_env_file(path) or bool(_SECRET_PATH.search(path.lower())) \
+    name = _file_name(path)
+    return is_env_file(path) or bool(_SECRET_PATH.search(unicodedata.normalize("NFC", path).casefold())) \
         or (bool(_SECRET_NAME.match(name)) and not _EXAMPLE.search(name))
 
 
 # Data that may be real (people, customers): never given to a model without the user's agreement.
-DATA_EXT = {".tfvars", ".csv", ".tsv", ".jsonl", ".ndjson", ".dump", ".ldif", ".har"}
+DATA_EXT = {".tfvars", ".csv", ".tsv", ".jsonl", ".ndjson", ".dump", ".ldif", ".har", ".log", ".xls", ".xlsx", ".xlsm", ".ods",
+            ".sqlite", ".sqlite3", ".db", ".db3", ".mdb", ".accdb", ".parquet", ".avro", ".eml", ".mbox", ".msg", ".vcf",
+            ".pdf", ".doc", ".docx", ".odt", ".rtf", ".ppt", ".pptx"}
+_PACKED = re.compile(r"(?i)(\.(bak|old|orig|save|backup|swp|gz|bz2|xz|zst)|~)+$")
+_LOG = re.compile(r"(?i)\.log([._-][\d-]+)*$")  # app.log.1, app.log.2026-01-31
 _DATA_PATH = re.compile(r"(?i)(^|/)(data|datasets?|seeds?|dumps?|exports?|backups?)/|(^|[/._-])(seeds?|dump|export|backup)([._-][^/]*)?$")
 DATA_MIN_BYTES = 200_000  # a JSON or XML file this large is data, wherever it is
 
 
 def is_data(path: str, size: int = 0) -> bool:
+    path = _PACKED.sub("", path)
     ext = Path(path).suffix.lower()
-    if ext in DATA_EXT:
+    if ext in DATA_EXT or _LOG.search(path):
         return True
     if ext not in (".json", ".sql", ".xml") or match_any(path, ["**/migrations/**", "**/migration/**"]):
         return False
@@ -730,8 +760,10 @@ def _card(m: re.Match[str]) -> str:
 
 _SCRUBBERS = [
     ("jwt", re.compile(r"(?<![A-Za-z0-9_-])eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]+"), "<jwt>"),
+    ("authorization", re.compile(r"(?i)(\bauthorization[\"']?\s{0,5}[:=]\s{0,5}[\"']?)(?!<)[^\r\n\"'<>]{1,2000}"), r"\1<secret>"),
+    ("cookie", re.compile(r"(?i)(\bcookie[\"']?\s{0,5}[:=]\s{0,5}[\"']?)(?!<)[^\r\n\"'<>]{1,4000}"), r"\1<secret>"),
     ("bearer", re.compile(r"(?i)\bbearer\s+[A-Za-z0-9._~+/=-]{16,}"), "Bearer <token>"),
-    ("url-password", re.compile(r"(://[^\s:/@]{0,200}):[^\s@/]{1,500}@"), r"\1:<secret>@"),
+    ("url-password", re.compile(r"(://[^\s:/@]{0,200}):(?!<)[^\s\"'<>]{1,500}@"), r"\1:<secret>@"),
     ("assigned-secret", re.compile(
         r"(?i)((?:password|passwd|secret|token|api[_-]?key)[\w-]{0,60}[\"']?\s{0,20}[=:]\s{0,20})[\"']?(?!<)[^\s\"',;<>]{6,}[\"']?"),
      r"\1<secret>"),
@@ -776,7 +808,7 @@ def scrub(value, patterns: list[tuple], counts: dict[str, int] | None = None):
     if isinstance(value, dict):
         out = {}
         for k, v in value.items():
-            if isinstance(v, str) and v and _SECRET_KEY.search(str(k)):
+            if v and not isinstance(v, bool) and _SECRET_KEY.search(str(k)):
                 if counts is not None:
                     counts["assigned-secret"] = counts.get("assigned-secret", 0) + 1
                 v = "<secret>"

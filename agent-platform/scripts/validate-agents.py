@@ -23,10 +23,14 @@ NEVER_ALLOWED = {"--output", "--ext-diff", "--textconv", "--no-index", "--open-f
                  "--from-file", "--files0-from", "--contents", "--compress-program", "--search-zip", "--rawfile", "--slurpfile",
                  "--out", "--markdown-out", "--changes-json", "-delete", "-exec", "-execdir", "-ok", "-okdir", "-fprint", "-fprint0",
                  "-fprintf", "-fls", "-O", "--null", "--null-data", "--follow", "--today"}
-NEVER_ALLOWED_FOR = {"sort": {"-o", "-T"}, "grep": {"-f", "-z", "-Z", "--color", "--colour"}, "git grep": {"-f", "-z", "--color"},
-                     "rg": {"-f", "-z", "--passthru", "-p", "--pretty", "-0", "--color"}, "jq": {"-f", "-L"},
-                     "git status": {"-v"}, "git diff": {"-C", "--color"}, "git log": {"-C", "-L", "--color"},
-                     "git show": {"-C", "-L", "--color", "--all", "--branches", "--tags", "--remotes"}, "tail": {"-f", "-F"}}
+_CHOOSES_FILES = {"-S", "-G", "-C", "-L", "-R", "-a", "--text", "--relative", "--color", "-c", "--cc", "-m"}
+NEVER_ALLOWED_FOR = {"sort": {"-o", "-T"}, "grep": {"-f", "-z", "-Z", "--color", "--colour", "-R", "--dereference-recursive"},
+                     "git grep": {"-f", "-z", "--color"}, "ls": {"-L", "--dereference"},
+                     "rg": {"-f", "-z", "-L", "--passthru", "-p", "--pretty", "-0", "--color", "-u", "-.", "--hidden", "--unrestricted", "--no-ignore"},
+                     "jq": {"-f", "-L"}, "git status": {"-v"}, "tail": {"-f", "-F"},
+                     "git diff": _CHOOSES_FILES | {"--diff-filter"},
+                     "git log": _CHOOSES_FILES | {"-p", "-u", "--patch", "-U", "--unified", "-W", "--function-context", "--word-diff", "--color-words"},
+                     "git show": _CHOOSES_FILES | {"--diff-filter", "--all", "--branches", "--tags", "--remotes"}}
 MANDATORY = {"code-reviewer", "security-reviewer"}
 MODES = {"review", "audit"}
 

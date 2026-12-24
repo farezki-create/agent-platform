@@ -38,7 +38,9 @@ tu ne corriges aucune anomalie dans ce workflow. `D` = `.agent-reports/audit`.
    identifiants restent exclus dans tous les cas. N'ouvre pas ces fichiers toi-même.
    S'il liste des fichiers où un secret est peut-être écrit, nomme-les et conseille
    de changer le secret s'il est vrai ; sans réponse, ils ne sont lus par personne et
-   l'audit est partiel. Ajoute `--include-flagged` **seulement** après un « oui ».
+   l'audit est partiel. Après un « oui » **seulement**, ajoute `--include-flagged <fichier>`
+   pour chaque fichier accepté, et pour ceux-là seuls. Dis aussi que seules des formes
+   connues sont repérées : un secret écrit autrement serait lu.
    S'il liste des données de test qui seront lues, nomme-les aussi (la liste entière
    est dans `test_data` si l'affichage est coupé) et demande si
    elles viennent de vraies personnes : si oui ou en cas de doute, arrête-toi là.

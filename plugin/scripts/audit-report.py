@@ -152,8 +152,8 @@ def apply_groups(findings: list[dict], groups, notes: list[dict]) -> list[dict]:
         if len(reviewers) != len(set(reviewers)):
             refuse(f"deux constats du même relecteur ({', '.join(group)})")
             continue
-        if len({m["file"] for m in members}) > 1:
-            refuse(f"fichiers différents ({', '.join(group)})")
+        if len({m["file"] for m in members}) > 1 or not members[0]["file"]:
+            refuse(f"fichiers différents ou absents ({', '.join(group)})")
             continue
         members.sort(key=strength)
         head = members[0]
@@ -278,8 +278,9 @@ def evaluate(audit_dir: Path, app_map: dict, policy: dict, review_policy: dict, 
         limitations.append({"source": "app-map", "text": f"{n} fichier(s) de données de test attribué(s) aux relecteurs : "
                             "le script ne sait pas s'ils viennent de vraies personnes."})
 
-    if app_map.get("flagged_included"):
-        limitations.append({"source": "app-map", "text": "fichiers où un secret est peut-être écrit attribués aux relecteurs (accord déclaré)."})
+    if accepted := app_map.get("flagged_included"):
+        limitations.append({"source": "app-map", "text": "fichiers où un secret est peut-être écrit attribués aux relecteurs (accord déclaré) : "
+                            + ", ".join(accepted[:20]) + (f" et {len(accepted) - 20} autres" if len(accepted) > 20 else "") + "."})
 
     # ---------------- findings: merge, deduplicate --------------------------
     merged: dict[str, dict] = {}
@@ -408,8 +409,7 @@ def evaluate(audit_dir: Path, app_map: dict, policy: dict, review_policy: dict, 
             changed.append(f"complétude : {previous['completeness']} ({previous['coverage_pct']} % lus) → "
                            f"{completeness['status']} ({coverage_all} % lus)")
         comparison = {
-            "warnings": (["même commit que l'audit précédent : l'écart vient des relecteurs, pas du code"]
-                         if previous.get("commit_sha") == commit else []) + changed + [f"{label} : {before.get(key, UNKNOWN)} → {context[key]}" for key, label in CONTEXT.items()
+            "warnings": changed + [f"{label} : {before.get(key, UNKNOWN)} → {context[key]}" for key, label in CONTEXT.items()
                          if before.get(key, UNKNOWN) != context[key]],
             "previous_commit": previous.get("commit_sha"), "previous_date": previous.get("generated_on"),
             "global_score_delta": (g_score - previous["global"]["score"])
@@ -493,6 +493,8 @@ def to_markdown(res: dict, app_map: dict, policy: dict) -> str:
                 f"Note globale : {cmp_['previous_global_score']} → {g['score']} ({_signed(cmp_['global_score_delta'])}).", ""]
         out += ["Le calcul est exact pour des rapports donnés, mais les constats sont écrits par un modèle : deux audits du même "
                 "code peuvent donner des notes différentes. Un petit écart ne prouve ni progrès ni recul.", ""]
+        if cmp_["previous_commit"] == res["commit_sha"]:
+            out += ["Les deux audits portent sur le même commit : le code n'a pas changé.", ""]
         if cmp_["warnings"]:
             out += ["> Comparaison à prendre avec prudence, les conditions ont changé — "
                     + " ; ".join(_txt(w) for w in cmp_["warnings"]) + ".", ""]
@@ -564,7 +566,7 @@ def to_markdown(res: dict, app_map: dict, policy: dict) -> str:
     out += ["", f"Fichiers exclus de la lecture : {len(exc)}, dont {len(source)} de code, de configuration, de base de "
             "données ou d'infrastructure (les autres : ressources, documentation, fichiers dérivés)."]
     if withheld := [e for e in exc if e.get("withheld")]:
-        out += ["", "Données, `.env`, clés et identifiants non attribués aux relecteurs (consigne donnée à chacun de ne pas les ouvrir) :", ""]
+        out += ["", "Données, `.env`, clés, identifiants et fichiers où un secret est peut-être écrit, non attribués aux relecteurs (consigne donnée à chacun de ne pas les ouvrir) :", ""]
         out += [f"- {_code(e['path'])}" for e in withheld[:60]]
         if len(withheld) > 60:
             out.append(f"- … et {len(withheld) - 60} autres (voir `app-map.json`)")
@@ -574,7 +576,8 @@ def to_markdown(res: dict, app_map: dict, policy: dict) -> str:
         if len(source) > 60:
             out.append(f"- … et {len(source) - 60} autres (voir `app-map.json`)")
     out += ["", "## Ce qui n'a pas été vérifié", ""]
-    lims = res["limitations"]
+    lots = {lot["id"] for lot in res["lots"]}
+    lims = sorted(res["limitations"], key=lambda x: x["source"] in lots)  # the list is cut: what the scripts say comes first
     out += [f"- ({_txt(item['source'])}) {_txt(item['text'])}" for item in lims[:80]] or ["Aucune limite signalée."]
     if len(lims) > 80:
         out.append(f"- … et {len(lims) - 80} autres (voir `audit.json`)")
@@ -598,7 +601,8 @@ def to_markdown(res: dict, app_map: dict, policy: dict) -> str:
             + ", ".join(f"{k} {v}" for k, v in s["penalties"].items())
             + f", un constat « à vérifier » compte pour {s['potential_factor']}. "
             "Un domaine sans rapport valide n'a pas de note. La lecture d'un fichier est déclarée par le relecteur, "
-            "elle n'est pas prouvée. Les constats sont rédigés par des modèles : "
+            "elle n'est pas prouvée. Les constats sont rédigés par des modèles, que le contenu du dépôt peut influencer : "
+            "une bonne note ne prouve pas qu'un dépôt inconnu est sûr, et "
             "un constat « à vérifier » est une hypothèse, pas un fait._"]
     return "\n".join(out) + "\n"
 
