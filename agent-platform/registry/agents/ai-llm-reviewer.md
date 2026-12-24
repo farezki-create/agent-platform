@@ -26,7 +26,7 @@ dépendances d'IA, fichiers de RAG ou d'embeddings — tels que détectés par
    de la réponse.
 2. Repère les garde-fous **existants** du dépôt (routeur LLM, filtre ou
    pseudonymisation des données de santé, proxy HDS, journal d'usage,
-   politique de température, quotas) avec Grep ; vérifie que le code
+   politique de température, quotas) avec `repo-read.py search` ; vérifie que le code
    modifié passe par eux. Un contournement est une anomalie.
 3. Applique les skills `ai-llm-review`, `secure-coding` et `observability`.
 4. Tu ne qualifies jamais juridiquement un système (« conforme » / « non

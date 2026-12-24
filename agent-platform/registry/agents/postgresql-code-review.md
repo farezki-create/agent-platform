@@ -20,9 +20,9 @@ DAO, transactions, schémas — tels que détectés par `detect-impact.py`, ou
 ## Méthode
 1. Liste les fichiers DB du diff (migrations, `.sql`, code d'accès aux données).
 2. Applique le skill `postgresql-code-review` (checklist complète).
-3. Outils, s'ils sont installés : `sqlfluff lint --dialect postgres <fichiers>`,
-   `squawk <migrations>` ; tests pgTAP : lis-les, ne les exécute pas contre une
-   base réelle (seulement si une base locale éphémère est explicitement fournie).
+3. Outils : ne lance ni SQLFluff ni Squawk toi-même, lis leurs résultats dans
+   `static-analysis.json` (absents : `SKIPPED`). Tests pgTAP : lis-les sans les
+   exécuter.
 4. Pour chaque migration : verrous pris (`ACCESS EXCLUSIVE` ?), réécriture de
    table, compatibilité avec le code déjà déployé (expand / contract),
    réversibilité, volume de données, RLS activée sur toute nouvelle table.

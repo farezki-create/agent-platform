@@ -1,14 +1,16 @@
 {
   "name": "agent-platform",
-  "displayName": "Agent Platform — revue de code multi-agents",
-  "version": "1.1.0",
-  "description": "Revue de code hiérarchique en lecture seule (code, sécurité, PostgreSQL, IaC) avec routage et Quality Gate déterministes.",
+  "displayName": "Agent Platform — revue de code et audit d'application",
+  "version": "1.2.0",
+  "description": "Revue de code multi-agents en lecture seule (code, sécurité, PostgreSQL, IaC, IA) avec Quality Gate déterministe, et audit complet d'une application ou d'un SaaS (notes par domaine, priorités, feuille de route), code et application en service.",
   "author": {
     "name": "agent-platform"
   },
   "license": "UNLICENSED",
   "keywords": [
     "code-review",
+    "audit",
+    "saas",
     "security",
     "postgresql",
     "terraform",

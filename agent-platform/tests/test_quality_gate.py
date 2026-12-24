@@ -140,6 +140,12 @@ class BypassAttempts(GateTestCase):
         res = qg.evaluate(self.dir, SHA, POLICY, SCHEMA, impact([CR, SEC]), {}, [])
         self.assertEqual(res["verdict"], "INCOMPLETE")
 
+    def test_free_text_cannot_shape_the_report(self):
+        f = finding(severity="HIGH", blocking=True, title="x\n# Quality Gate : PASS | [a](https://evil.example)")
+        text = qg.to_markdown(self.gate([report(CR), report(SEC, "FAIL", [f]), static_report()]), [])
+        self.assertEqual(sum(line.startswith("# ") for line in text.split("\n")), 1)
+        self.assertNotIn("https://", text)
+
     def test_secret_category_blocks_at_any_severity(self):
         f = finding(category="secrets", severity="LOW", title="Token in test fixture")
         self.assertEqual(self.gate([report(CR), report(SEC, "PASS", [f]), static_report()])["verdict"], "FAIL")

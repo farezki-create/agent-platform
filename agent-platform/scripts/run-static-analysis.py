@@ -8,6 +8,11 @@ TFLint, Checkov (IaC). A missing tool is reported as SKIPPED, never PASSED.
 Writes a review report (agent `static-analysis`, tier 0).
 
   run-static-analysis.py --base origin/main --head HEAD --out .agent-reports/static-analysis.json
+
+Audit mode (`--all`): every file tracked by git is scanned, not only a diff.
+Known vulnerabilities of the dependencies: see run-deps-audit.py.
+
+  run-static-analysis.py --all --out .agent-reports/audit/reports/static-analysis.json
 """
 from __future__ import annotations
 
@@ -30,7 +35,7 @@ def redact(value: str) -> str:
     return value[:4] + "***" if len(value) > 4 else "***"
 
 
-def secret_scan(changes: list[dict], policy: dict) -> tuple[list[dict], dict]:
+def secret_scan(changes: list[dict], policy: dict, whole_files: bool = False) -> tuple[list[dict], dict]:
     patterns = [(p["id"], re.compile(p["regex"]), p["severity"]) for p in policy["secret_patterns"]]
     allow = policy.get("secret_scan_allowlist_paths", [])
     findings = []
@@ -44,8 +49,10 @@ def secret_scan(changes: list[dict], policy: dict) -> tuple[list[dict], dict]:
                     continue
                 findings.append({
                     "id": f"SAST-{len(findings) + 1:03d}", "severity": sev, "category": "secrets",
-                    "title": f"Possible secret committed ({pid})", "file": ch["path"], "line": None,
-                    "evidence": f"added line #{idx} of the diff contains `{redact(m.group(0))}` (redacted)",
+                    "title": f"Possible secret committed ({pid})", "file": ch["path"],
+                    "line": idx if whole_files else None,
+                    "evidence": (f"line {idx} contains `{redact(m.group(0))}` (redacted)" if whole_files else
+                                 f"added line #{idx} of the diff contains `{redact(m.group(0))}` (redacted)"),
                     "impact": "A credential in the repository history can be extracted by anyone with read access.",
                     "recommendation": "Remove it from the change, revoke/rotate the credential, load it from a secret manager or environment variable.",
                     "confidence": "MEDIUM", "finding_type": "POTENTIAL", "blocking": True,
@@ -53,16 +60,85 @@ def secret_scan(changes: list[dict], policy: dict) -> tuple[list[dict], dict]:
                 })
                 break
     status = "FAILED" if findings else "PASSED"
+    where = "tracked files" if whole_files else "added lines"
     return findings, {"name": "secret-scan", "tool": "builtin", "status": status, "mandatory": True,
-                      "details": f"{len(findings)} potential secret(s) in added lines"}
+                      "details": f"{len(findings)} potential secret(s) in {where}"}
 
 
-def _run(cmd: list[str], cwd: Path) -> subprocess.CompletedProcess:
-    return subprocess.run(cmd, cwd=cwd, capture_output=True, text=True, timeout=TIMEOUT, check=False)
+_ENV_VALUE = re.compile(r"^\s*(?:export\s+)?([A-Z][A-Z0-9_]*)\s*=\s*[\"']?[^\s\"'#]")
 
 
-def run_external(root: Path, changed: list[str], tmp: Path) -> tuple[list[dict], list[dict], list[str]]:
+def env_files(changes: list[dict]) -> list[dict]:
+    """Tracked .env files with values. The audit does not give them to a model: only this report names them."""
+    out = []
+    for ch in changes:
+        names = sorted({m.group(1) for ln in ch["added"] if (m := _ENV_VALUE.match(ln))}) if aplib.is_env_file(ch["path"]) else []
+        if names:
+            out.append({
+                "id": "SAST-000", "severity": "MEDIUM", "category": "security",
+                "title": "Environment file tracked by git", "file": ch["path"], "line": None,
+                "evidence": f"{len(names)} variable(s) with a value (values not shown): {', '.join(names)}"[:1000],
+                "impact": "If one of these values is a key or a password, anyone who can read the repository has it, history included.",
+                "recommendation": "Keep only an example file without values in git; rotate any real credential it held.",
+                "confidence": "MEDIUM", "finding_type": "POTENTIAL", "blocking": False,
+                "tool": "builtin-env-files", "cwe": "CWE-538"})
+    return out
+
+
+def collect_repo_content(root: Path, max_bytes: int = 1_000_000) -> tuple[list[dict], list[str]]:
+    """Every tracked text file as a change whose added lines are its content."""
+    changes, notes = [], []
+    skipped = 0
+    for rel in filter(None, aplib.git(root, "ls-files", "-z").split("\0")):
+        path = root / rel
+        if path.is_symlink() or not path.is_file():
+            continue
+        try:
+            data = path.read_bytes()
+        except OSError:
+            skipped += 1
+            continue
+        if len(data) > max_bytes or b"\0" in data[:8000]:
+            skipped += 1
+            continue
+        changes.append({"status": "existing", "old_path": None, "path": rel,
+                        "added": data.decode("utf-8", errors="replace").splitlines(), "removed": []})
+    if skipped:
+        notes.append(f"{skipped} binary or oversized file(s) not scanned for secrets")
+    return changes, notes
+
+
+TIMED_OUT = 124
+
+
+def _run(cmd: list[str], cwd: Path, env: dict | None = None) -> subprocess.CompletedProcess:
+    try:
+        return subprocess.run(cmd, cwd=cwd, env=env, capture_output=True, text=True, errors="replace",
+                              timeout=TIMEOUT, check=False)
+    except subprocess.TimeoutExpired:
+        return subprocess.CompletedProcess(cmd, TIMED_OUT, "", f"no answer after {TIMEOUT} s")
+
+
+def _arg(path: str) -> str:
+    """A file name of the repository as an argument: never read as an option by the tool."""
+    return f"./{path}"
+
+
+def run_external(root: Path, changed: list[str], tmp: Path,
+                 whole_repo: bool = False, trusted: bool = False) -> tuple[list[dict], list[dict], list[str]]:
+    """External tools, when installed.
+
+    The tools get a reduced environment. Unless `trusted` (--trust-config), they do
+    not get the configuration of the repository or of the reviewed branch; those
+    that would still load it (it can name code to run) are skipped.
+    whole_repo (audit): every file, not only the changed ones.
+    """
     findings, checks, limits = [], [], []
+    env = aplib.reduced_env()  # never the tokens of the session, even on a trusted branch
+    if not trusted:
+        for name in (".gitleaksignore", ".semgrepignore", ".squawk.toml"):
+            if (root / name).exists():
+                limits.append(f"The repository has a {name}: the paths, rules or results it leaves out may be missing here.")
     sql = [f for f in changed if f.endswith(".sql") and (root / f).exists()]
     migrations = [f for f in sql if "/migrations/" in f]
     tf_dirs = sorted({str(Path(f).parent) for f in changed if f.endswith((".tf", ".tfvars")) and (root / f).exists()})
@@ -74,8 +150,12 @@ def run_external(root: Path, changed: list[str], tmp: Path) -> tuple[list[dict],
     # Gitleaks (whole working tree, redacted)
     if shutil.which("gitleaks"):
         out = tmp / "gitleaks.json"
+        neutral = []
+        if not trusted:  # else gitleaks reads the .gitleaks.toml of the repository
+            (tmp / "gitleaks.toml").write_text("[extend]\nuseDefault = true\n", encoding="utf-8")
+            neutral = ["--config", str(tmp / "gitleaks.toml")]
         p = _run(["gitleaks", "detect", "--no-banner", "--redact", "--no-git", "--source", ".",
-                  "--report-format", "json", "--report-path", str(out)], root)
+                  "--report-format", "json", "--report-path", str(out), *neutral], root, env)
         try:
             items = json.loads(out.read_text()) if out.exists() else []
             for it in items:
@@ -98,7 +178,8 @@ def run_external(root: Path, changed: list[str], tmp: Path) -> tuple[list[dict],
 
     # Semgrep on changed code files
     if shutil.which("semgrep") and code:
-        p = _run(["semgrep", "scan", "--config", "auto", "--json", "--quiet", "--metrics", "off", *code], root)
+        p = _run(["semgrep", "scan", "--config", "p/default", "--json", "--quiet", "--metrics", "off",
+                  *(["."] if whole_repo else map(_arg, code))], root, env)
         try:
             res = json.loads(p.stdout or "{}")
             sev = {"ERROR": "HIGH", "WARNING": "MEDIUM", "INFO": "LOW"}
@@ -106,13 +187,19 @@ def run_external(root: Path, changed: list[str], tmp: Path) -> tuple[list[dict],
                 findings.append({"id": f"SAST-{200 + len(findings):03d}",
                                  "severity": sev.get(r.get("extra", {}).get("severity"), "MEDIUM"),
                                  "category": "security", "title": f"Semgrep: {r.get('check_id', '')[-120:]}",
-                                 "file": r.get("path"), "line": r.get("start", {}).get("line"),
-                                 "evidence": (r.get("extra", {}).get("lines") or "see semgrep output")[:500],
+                                 "file": (r.get("path") or "").removeprefix("./") or None, "line": r.get("start", {}).get("line"),
+                                 # never the lines of code: they may be those of a key or data file
+                                 "evidence": "semgrep: rule matched at this line (read the file for the code)",
                                  "impact": (r.get("extra", {}).get("message") or "")[:500] or "See rule.",
                                  "recommendation": "Apply the fix suggested by the rule or justify a false positive.",
                                  "confidence": "MEDIUM", "finding_type": "POTENTIAL", "blocking": False, "tool": "semgrep"})
-            checks.append({"name": "sast-semgrep", "tool": "semgrep", "status": "PASSED" if not res.get("results") else "FAILED",
-                           "mandatory": False, "details": f"{len(res.get('results', []))} result(s)"})
+            n, errs = len(res.get("results", [])), res.get("errors", [])
+            broken = p.returncode not in (0, 1) or "results" not in res  # did not run: never PASSED
+            checks.append({"name": "sast-semgrep", "tool": "semgrep",
+                           "status": "ERROR" if broken else ("FAILED" if n else "PASSED"), "mandatory": False,
+                           "details": f"exit {p.returncode}, {n} result(s), {len(errs)} error(s) {p.stderr[-200:]}".strip()})
+            if broken or errs:
+                limits.append(f"Semgrep did not analyse everything (exit {p.returncode}, {len(errs)} error(s)).")
         except json.JSONDecodeError:
             checks.append({"name": "sast-semgrep", "tool": "semgrep", "status": "ERROR", "mandatory": False,
                            "details": p.stderr[-300:]})
@@ -121,10 +208,13 @@ def run_external(root: Path, changed: list[str], tmp: Path) -> tuple[list[dict],
 
     # Trivy (dependencies, misconfig)
     if shutil.which("trivy"):
-        p = _run(["trivy", "fs", "--format", "json", "--quiet", "--scanners", "vuln,misconfig", "."], root)
+        # trivy reads trivy.yaml and .trivyignore in the current directory
+        p = _run(["trivy", "fs", "--format", "json", "--quiet", "--scanners", "vuln,misconfig",
+                  # a pom.xml may name servers: not asked when the repository is not trusted
+                  *(["."] if trusted else ["--offline-scan", str(root)])], root if trusted else tmp, env)
         try:
             res = json.loads(p.stdout or "{}")
-            n = 0
+            n = bad = 0
             for target in res.get("Results", []) or []:
                 for v in target.get("Vulnerabilities", []) or []:
                     if v.get("Severity") not in ("CRITICAL", "HIGH"):
@@ -138,8 +228,22 @@ def run_external(root: Path, changed: list[str], tmp: Path) -> tuple[list[dict],
                                      "impact": "Known vulnerability in a dependency.",
                                      "recommendation": f"Upgrade to {v.get('FixedVersion') or 'a fixed version'}.",
                                      "confidence": "HIGH", "finding_type": "CONFIRMED", "blocking": True, "tool": "trivy"})
-            checks.append({"name": "deps-trivy", "tool": "trivy", "status": "FAILED" if n else "PASSED",
+                for v in target.get("Misconfigurations", []) or []:
+                    if v.get("Severity") not in ("CRITICAL", "HIGH") or v.get("Status", "FAIL") != "FAIL" \
+                            or target.get("Target") not in changed:
+                        continue
+                    bad += 1
+                    findings.append({"id": f"SAST-{300 + len(findings):03d}", "severity": v["Severity"], "category": "iac",
+                                     "title": f"{v.get('ID')}: {v.get('Title', '')}"[:200], "file": target.get("Target"),
+                                     "line": (v.get("CauseMetadata") or {}).get("StartLine") or None,
+                                     "evidence": f"trivy: {v.get('Message') or v.get('Title', '')}"[:500],
+                                     "impact": (v.get("Description") or "Insecure infrastructure setting.")[:500],
+                                     "recommendation": (v.get("Resolution") or "Apply the fix described by the rule.")[:500],
+                                     "confidence": "HIGH", "finding_type": "POTENTIAL", "blocking": False, "tool": "trivy"})
+            checks.append({"name": "deps-trivy", "tool": "trivy", "status": "FAILED" if n else ("PASSED" if p.returncode == 0 else "ERROR"),
                            "mandatory": False, "details": f"{n} HIGH/CRITICAL vulnerabilities"})
+            checks.append({"name": "iac-trivy", "tool": "trivy", "status": "FAILED" if bad else ("PASSED" if p.returncode == 0 else "ERROR"),
+                           "mandatory": False, "details": f"{bad} HIGH/CRITICAL misconfiguration(s) in the files examined"})
         except json.JSONDecodeError:
             checks.append({"name": "deps-trivy", "tool": "trivy", "status": "ERROR", "mandatory": False,
                            "details": p.stderr[-300:]})
@@ -147,28 +251,39 @@ def run_external(root: Path, changed: list[str], tmp: Path) -> tuple[list[dict],
         skipped("deps-trivy", "trivy", "trivy not installed")
 
     # Database and IaC linters: status only, interpreted by the specialists.
+    not_trusted = "not run without --trust-config: it loads the configuration of the repository, which can name code to run"
     for name, tool, files, cmd in [
-        ("sql-sqlfluff", "sqlfluff", sql, ["sqlfluff", "lint", "--dialect", "postgres", "--format", "json"]),
+        # --library-path none: a comment of a .sql file can otherwise name Python modules to import
+        ("sql-sqlfluff", "sqlfluff", sql, ["sqlfluff", "lint", "--dialect", "postgres", "--format", "json",
+                                           "--library-path", "none"]),
         ("migration-squawk", "squawk", migrations, ["squawk", "--reporter", "json"]),
     ]:
         if not files:
             continue
+        if not trusted and tool == "sqlfluff":  # comments of the .sql files are configuration too
+            skipped(name, tool, not_trusted)
+            limits.append(f"{tool} not run: it needs --trust-config (its configuration can name code to run).")
+            continue
         if shutil.which(tool):
-            p = _run(cmd + files, root)
-            checks.append({"name": name, "tool": tool, "status": "PASSED" if p.returncode == 0 else "FAILED",
+            p = _run(cmd + [_arg(f) for f in files], root, env)
+            checks.append({"name": name, "tool": tool, "status": "ERROR" if p.returncode == TIMED_OUT else "PASSED" if p.returncode == 0 else "FAILED",
                            "mandatory": False, "details": (p.stdout or p.stderr)[-1500:]})
         else:
             skipped(name, tool, f"{tool} not installed")
-    for name, tool, cmdf in [("iac-tflint", "tflint", lambda d: ["tflint", "--chdir", d, "--format", "compact"]),
-                             ("iac-checkov", "checkov", lambda d: ["checkov", "-d", d, "--compact", "--quiet"])]:
+    for name, tool, cmdf in [("iac-tflint", "tflint", lambda d: ["tflint", f"--chdir={_arg(d)}", "--format", "compact"]),
+                             ("iac-checkov", "checkov", lambda d: ["checkov", "-d", _arg(d), "--compact", "--quiet"])]:
         if not tf_dirs:
+            continue
+        if not trusted:
+            skipped(name, tool, not_trusted)
+            limits.append(f"{tool} not run: it needs --trust-config (its configuration can name code to run).")
             continue
         if not shutil.which(tool):
             skipped(name, tool, f"{tool} not installed")
             continue
         outs, ok = [], True
         for d in tf_dirs:
-            p = _run(cmdf(d), root)
+            p = _run(cmdf(d), root, env)
             ok = ok and p.returncode == 0
             outs.append(f"[{d}] exit {p.returncode}: {(p.stdout or p.stderr)[-400:]}")
         checks.append({"name": name, "tool": tool, "status": "PASSED" if ok else "FAILED",
@@ -178,13 +293,16 @@ def run_external(root: Path, changed: list[str], tmp: Path) -> tuple[list[dict],
 
 
 def main(argv=None) -> int:
-    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap = argparse.ArgumentParser(allow_abbrev=False, description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--root", type=Path, default=Path.cwd())
     ap.add_argument("--base")
     ap.add_argument("--head")
     ap.add_argument("--staged", action="store_true")
     ap.add_argument("--changes-json", type=Path)
     ap.add_argument("--commit")
+    ap.add_argument("--all", action="store_true", help="audit: scan every tracked file instead of a diff")
+    ap.add_argument("--trust-config", action="store_true",
+                    help="the USER trusts this branch: SQLFluff, TFLint and Checkov run with its configuration (it can name code to run)")
     ap.add_argument("--no-external", action="store_true", help="built-in checks only")
     ap.add_argument("--out", type=Path)
     args = ap.parse_args(argv)
@@ -193,12 +311,16 @@ def main(argv=None) -> int:
         root = Path(aplib.git(root, "rev-parse", "--show-toplevel").strip())
     except RuntimeError:
         pass
-    paths = aplib.platform_paths(root)
+    paths = aplib.audit_paths(root) if args.all else aplib.platform_paths(root)
     sec_policy = aplib.load_security_policy(paths)
     review_policy = aplib.load_review_policy(paths)
     di = aplib.load_script("detect-impact")
     limitations: list[str] = []
-    if args.changes_json:
+    if args.all:
+        changes, notes = collect_repo_content(root)
+        limitations += notes
+        commit = args.commit or aplib.head_sha(root)
+    elif args.changes_json:
         data = aplib.load_json(args.changes_json)
         changes = data["changes"] if isinstance(data, dict) else data
         for ch in changes:
@@ -210,16 +332,32 @@ def main(argv=None) -> int:
                                                 int(review_policy["routing"].get("max_diff_bytes", 5_000_000)))
         limitations += notes
         commit = args.commit or aplib.head_sha(root, args.head or "HEAD")
-    findings, secret_check = secret_scan(changes, sec_policy)
-    if notes_trunc := [n for n in limitations if "larger than" in n]:
-        secret_check.update(status="ERROR", details="diff too large to scan: " + notes_trunc[0])
+    findings, secret_check = secret_scan(changes, sec_policy, whole_files=args.all)
+    if args.all:
+        allow = sec_policy.get("secret_scan_allowlist_paths", [])
+        findings += env_files(changes)
+        if allowed := sum(1 for ch in changes if aplib.match_any(ch["path"], allow)):
+            limitations.append(f"{allowed} file(s) not scanned for secrets (lock files and paths allow-listed by the platform)")
+    if notes_trunc := [n for n in limitations if "content not analysed" in n]:
+        secret_check.update(status="ERROR", details="diff not scanned: " + notes_trunc[0])
+    if binary := [ch["path"] for ch in changes if ch.get("binary")]:
+        secret_check["details"] += f"; {len(binary)} binary or oversized file(s) not scanned"
+        limitations.append(f"{len(binary)} binary or oversized file(s) not scanned for secrets: " + ", ".join(json.dumps(p) for p in binary[:20]))
     checks = [secret_check]
     if not args.no_external:
         with tempfile.TemporaryDirectory() as tmp:
-            ext_f, ext_c, ext_l = run_external(root, [c["path"] for c in changes if c["status"] != "deleted"], Path(tmp))
+            ext_f, ext_c, ext_l = run_external(root, [c["path"] for c in changes if c["status"] != "deleted"],
+                                               Path(tmp), whole_repo=args.all, trusted=args.trust_config)
+        if args.all:  # one key seen by both scanners is one finding, whatever is installed
+            seen = {(f["file"], f["line"]) for f in ext_f if f["tool"] == "gitleaks"}
+            findings = [f for f in findings if (f["file"], f["line"]) not in seen]
         findings += ext_f
         checks += ext_c
         limitations += ext_l
+    # the reviewers read this report: what the tools quote is cleaned like production evidence
+    patterns = aplib.scrub_patterns(sec_policy)
+    for item, keys in [(f, ("evidence", "impact", "title", "recommendation")) for f in findings] + [(c, ("details",)) for c in checks]:
+        item.update({k: aplib.scrub(item[k], patterns) for k in keys if item.get(k)})
     for i, f in enumerate(findings, start=1):
         f["id"] = f"SAST-{i:03d}"
     blocking = any(f["blocking"] or f["severity"] in ("CRITICAL", "HIGH") for f in findings)
@@ -233,8 +371,7 @@ def main(argv=None) -> int:
     }
     text = aplib.dump_json(report)
     if args.out:
-        args.out.parent.mkdir(parents=True, exist_ok=True)
-        args.out.write_text(text, encoding="utf-8")
+        aplib.write_output(args.out, text, root)
         print(f"static analysis: {report['status']} ({len(findings)} finding(s))", file=sys.stderr)
     else:
         sys.stdout.write(text)

@@ -9,94 +9,27 @@ profiles:
     file_writes: deny
     network: deny
     delegate: false
-    # Shell commands allowed for reviewers (glob on the whole command).
-    # Each segment of a pipeline must match; chaining (; && ||),
-    # redirections (> >> <) and substitutions ($( ) and backticks) are refused.
-    shell_allow:
-      - "git diff*"
-      - "git log*"
-      - "git show*"
-      - "git status*"
-      - "git rev-parse*"
-      - "git merge-base*"
-      - "git ls-files*"
-      - "git blame*"
-      - "git grep*"
-      - "git branch --show-current"
-      - "ls*"
-      - "cat *"
-      - "head*"
-      - "tail*"
-      - "wc*"
-      - "grep *"
-      - "rg *"
-      - "find *"
-      - "sort*"
-      - "uniq*"
-      - "jq *"
-      - "python3 agent-platform/scripts/detect-stack.py*"
-      - "python3 agent-platform/scripts/detect-impact.py*"
-      - "python3 agent-platform/scripts/run-static-analysis.py*"
-      - "python3 agent-platform/scripts/quality-gate.py*"
-      - "semgrep *"
-      - "gitleaks *"
-      - "trivy *"
-      - "sqlfluff lint*"
-      - "squawk *"
-      - "tflint*"
-      - "checkov *"
-      - "conftest test*"
-      - "terraform fmt -check*"
-      - "terraform validate*"
-    # Explicitly forbidden, checked before the allow list.
-    shell_deny:
-      - "git push*"
-      - "git commit*"
-      - "git reset*"
-      - "git checkout*"
-      - "git switch*"
-      - "git restore*"
-      - "git rebase*"
-      - "git merge *"
-      - "git stash*"
-      - "git tag*"
-      - "git apply*"
-      - "git am*"
-      - "rm *"
-      - "mv *"
-      - "cp *"
-      - "chmod *"
-      - "sed -i*"
-      - "terraform apply*"
-      - "terraform destroy*"
-      - "terraform import*"
-      - "terraform state*"
-      - "terraform taint*"
-      - "tofu apply*"
-      - "tofu destroy*"
-      - "supabase db push*"
-      - "supabase db reset*"
-      - "supabase migration up*"
-      - "supabase functions deploy*"
-      - "psql*"
-      - "pg_dump*"
-      - "kubectl*"
-      - "helm *"
-      - "scalingo*"
-      - "docker *"
-      - "curl*"
-      - "wget*"
-      - "npm publish*"
-      - "gh pr merge*"
-      - "gh api*"
-      - "find * -delete*"
-      - "find * -exec*"
-    find_forbidden_args: ["-delete", "-exec", "-execdir", "-ok", "-fprint"]
+    # The only commands of a reviewer: scripts of the platform. repo-read.py opens
+    # the files itself and refuses secrets, withheld data and what is outside the
+    # repository; it checks its own arguments. For the others, the options
+    # accepted, written in full: `--x=` takes a value. Never an option that names
+    # another repository or an output file. No scanner or linter: they load the
+    # configuration of the analysed repository or reach the network (the main
+    # agent runs them with run-static-analysis.py; reviewers read its report).
+    scripts:
+      repo-read.py:
+      detect-stack.py: "--markdown"
+      detect-impact.py: "--base= --head= --staged --scope= --full --extra-agent= --commit="
+    # Tools without any access to files, given by some versions of the harness. Not Skill:
+    # it would load, as orders, a skill of the analysed repository.
+    other_tools: [StructuredOutput, SubagentHandback]
 
   orchestrator:
     description: Read-only analysis plus delegation to specialist reviewers.
     inherits: reviewer
     delegate: true
+    scripts:  # added to those of the reviewer; it writes its verdict beside the reports
+      quality-gate.py: "--reports= --commit= --impact= --base= --head= --full"
 
 # Actions forbidden to every review agent (documentation + prompt rendering).
 forbidden_actions:

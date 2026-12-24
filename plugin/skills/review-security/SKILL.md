@@ -24,6 +24,8 @@ et tu ne corriges aucune anomalie dans ce workflow.
    uniquement ; il est ignoré par Git).
    Si `git check-ignore -q .agent-reports` échoue, ajoute la ligne `.agent-reports/`
    à `.git/info/exclude` (local, jamais committé) : n'édite pas `.gitignore`.
+   Si aucun `/audit` n'est en cours, lève les restrictions d'un audit interrompu :
+   `python3 "${CLAUDE_PLUGIN_ROOT}/scripts/map-app.py" --close .agent-reports/audit`
 3. Analyse statique :
    `python3 "${CLAUDE_PLUGIN_ROOT}/scripts/run-static-analysis.py" --base <BASE> --head <SHA> --out .agent-reports/static-analysis.json`
 4. Revue : invoque le sous-agent `agent-platform:security-reviewer` avec SHA, base et liste des fichiers

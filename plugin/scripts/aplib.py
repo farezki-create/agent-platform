@@ -6,10 +6,13 @@ cannot be influenced by a model.
 """
 from __future__ import annotations
 
+import functools
 import hashlib
 import json
+import os
 import re
 import subprocess
+import unicodedata
 import sys
 from pathlib import Path
 from typing import Any, Iterable
@@ -21,6 +24,9 @@ except ImportError:  # pragma: no cover - exercised only on broken installs
         "agent-platform: PyYAML is required (pip install pyyaml).\n"
     )
     raise
+
+# Windows looks for `git` in the current folder first: never a program of the analysed repository (no effect elsewhere)
+os.environ.setdefault("NoDefaultCurrentDirectoryInExePath", "1")
 
 SCRIPTS_DIR = Path(__file__).resolve().parent
 PLATFORM_DIR = SCRIPTS_DIR.parent
@@ -68,8 +74,9 @@ def platform_paths(root: Path) -> dict[str, Path]:
       another repository (PLATFORM_DIR is then the plugin root).
     Policies are taken from the analysed repository when it has its own
     `agent-platform/policies/<file>`, else from the platform defaults; see
-    load_review_policy() for the floor a repository cannot lower. Schemas and
-    the permissions policy always come from the platform itself.
+    load_review_policy() for the floor a repository cannot lower. Schemas,
+    the permissions policy and the audit policy (which lists the operations
+    allowed against a live application) always come from the platform itself.
     """
     p = root / "agent-platform"
 
@@ -88,10 +95,75 @@ def platform_paths(root: Path) -> dict[str, Path]:
         "exceptions": pick("policies/exceptions.yaml"),
         "review_schema": PLATFORM_DIR / "schemas" / "review-result.schema.json",
         "gate_schema": PLATFORM_DIR / "schemas" / "quality-gate.schema.json",
+        "audit_policy": PLATFORM_DIR / "policies" / "audit-policy.yaml",
+        "audit_schema": PLATFORM_DIR / "schemas" / "audit-report.schema.json",
         "default_review_policy": PLATFORM_DIR / "policies" / "review-policy.yaml",
         "default_security_policy": PLATFORM_DIR / "policies" / "security-policy.yaml",
         "skills_dir": root / ".agents" / "skills",
     }
+
+
+def audit_paths(root: Path) -> dict[str, Path]:
+    """Paths of an audit: everything that decides what is reviewed comes from the platform.
+
+    The audited repository is the subject of the audit, so its own copy of
+    agent-platform/ can neither remove a reviewer nor allow-list its secrets.
+    Only `exceptions` may still point to the repository: audit-report.py
+    applies such a file at the explicit request of the user.
+    """
+    return {**platform_paths(root),
+            "agents_registry": PLATFORM_DIR / "registry" / "agents.yaml",
+            "skills_registry": PLATFORM_DIR / "registry" / "skills.yaml",
+            "review_policy": PLATFORM_DIR / "policies" / "review-policy.yaml",
+            "security_policy": PLATFORM_DIR / "policies" / "security-policy.yaml"}
+
+
+# --------------------------------------------------------------------------- #
+# Output files: the analysed repository may have committed symbolic links
+# --------------------------------------------------------------------------- #
+def check_output_path(path: Path, root: Path | None = None) -> Path:
+    """Absolute `path`; stops when a symbolic link of the repository would lead the write elsewhere."""
+    full = Path(os.path.abspath(path))
+    if root is None:
+        top = git(Path.cwd(), "rev-parse", "--show-toplevel", check=False).strip()
+        root = Path(top) if top else None
+    chain = [*reversed(full.parents), full]
+    # links above the repository belong to the machine; below its root, to the repository
+    start = next((i + 1 for i, p in enumerate(chain) if root is not None and p.resolve() == root.resolve()), len(chain) - 1)
+    for p in chain[start:]:
+        if p.is_symlink():
+            raise SystemExit(f"refused: {p} is a symbolic link")
+    return full
+
+
+def write_output(path: Path, text: str, root: Path | None = None) -> None:
+    """Write a report without ever following a link of the repository."""
+    full = check_output_path(path, root)
+    full.parent.mkdir(parents=True, exist_ok=True)
+    tmp = full.with_name(f".{full.name}.{os.getpid()}.tmp")
+    tmp.unlink(missing_ok=True)
+    with open(tmp, "x", encoding="utf-8") as fh:
+        fh.write(text)
+    os.replace(tmp, full)
+
+
+ENV_KEPT = re.compile(
+    r"^(PATH|HOME|USER|LOGNAME|SHELL|TERM|TZ|TMPDIR|TEMP|TMP|LANG|LC_\w+|SYSTEMROOT|PATHEXT|VIRTUAL_ENV|JAVA_HOME"
+    r"|GOPATH|GOROOT|GOCACHE|CARGO_HOME|RUSTUP_HOME|DENO_DIR|BUN_INSTALL|PNPM_HOME|COREPACK_HOME|NVM_\w+|NODE_\w+"
+    r"|PLAYWRIGHT_\w+|(?:https?|no|all)_proxy|SSL_CERT_\w+|REQUESTS_CA_BUNDLE)$", re.I)
+ENV_SECRET = re.compile(r"(TOKEN|SECRET|PASSW|API_?KEY|CREDENTIAL|_AUTH)", re.I)
+
+
+def reduced_env(extra: Iterable[str] = ()) -> dict[str, str]:
+    """Environment without the keys and tokens of the session, for tools that read an audited repository.
+
+    A proxy address that holds a user name or a password is left out too,
+    unless its variable is named in `extra`.
+    """
+    env = {k: v for k, v in os.environ.items()
+           if k in extra or (ENV_KEPT.match(k) and not ENV_SECRET.search(k)
+                             and not (k.lower().endswith("_proxy") and "@" in v))}
+    return {**env, "CI": "1", "FORCE_COLOR": "0", "NO_COLOR": "1"}
 
 
 # Hard floor: no policy file, whoever wrote it, can go below this.
@@ -414,9 +486,10 @@ def write_managed(root: Path, rel: str, content: str | bytes, manifest: Manifest
 
 
 def remove_stale(root: Path, keep: set[str], prefix: str, manifest: Manifest,
-                 dry_run: bool = False) -> list[tuple[str, str]]:
+                 dry_run: bool = False, release: bool = False) -> list[tuple[str, str]]:
     """Delete generated files under `prefix` that are no longer produced,
-    but only if unmodified since generation."""
+    but only if unmodified since generation. With `release`, a modified one now
+    belongs to its author: it stays and is no longer followed."""
     results = []
     for rel, digest in sorted(manifest.entries.items()):
         if not rel.startswith(prefix) or rel in keep:
@@ -431,6 +504,10 @@ def remove_stale(root: Path, keep: set[str], prefix: str, manifest: Manifest,
                 target.unlink()
                 manifest.forget(rel)
             results.append((rel, "removed"))
+        elif release:
+            if not dry_run:
+                manifest.forget(rel)
+            results.append((rel, "left-to-author"))
         else:
             results.append((rel, "kept-custom"))
     return results
@@ -458,9 +535,33 @@ def print_actions(actions: list[tuple[str, str]], dry_run: bool) -> None:
 # --------------------------------------------------------------------------- #
 # Git
 # --------------------------------------------------------------------------- #
+@functools.lru_cache(maxsize=32)
+def _git_settings(root: str) -> tuple:
+    """Settings that keep git from starting a program named by the configuration of the repository."""
+    p = subprocess.run(["git", "-C", root, "config", "-z", "--name-only", "--get-regexp", r"^filter\..*\.(clean|smudge|process|required)$"],
+                       capture_output=True, text=True, check=False)
+    filters = [(n, "false" if n.endswith(".required") else "") for n in dict.fromkeys(p.stdout.split("\0")) if n]
+    return (("core.fsmonitor", "false"), ("log.showSignature", "false"), ("core.quotePath", "false"), *filters)
+
+
+def git_env(root: Path, env: dict | None = None) -> dict:
+    """Environment of a git command that starts no monitor, no conversion filter and checks no signature.
+
+    Environment and not `-c`: the name of a filter may hold any character.
+    """
+    env = dict(os.environ if env is None else env)
+    first = int(env["GIT_CONFIG_COUNT"]) if env.get("GIT_CONFIG_COUNT", "").isdigit() else 0
+    settings = _git_settings(str(root))
+    for n, (name, value) in enumerate(settings, start=first):
+        env[f"GIT_CONFIG_KEY_{n}"], env[f"GIT_CONFIG_VALUE_{n}"] = name, value
+    return {**env, "GIT_CONFIG_COUNT": str(first + len(settings))}
+
+
 def git(root: Path, *args: str, check: bool = True) -> str:
+    if args[0] in ("diff", "log", "show"):
+        args = (args[0], "--no-ext-diff", "--no-textconv", *args[1:])
     proc = subprocess.run(
-        ["git", "-C", str(root), *args],
+        ["git", "-C", str(root), *args], env=git_env(root),
         capture_output=True, text=True, check=False,
     )
     if check and proc.returncode != 0:
@@ -468,11 +569,317 @@ def git(root: Path, *args: str, check: bool = True) -> str:
     return proc.stdout
 
 
+def md_text(text) -> str:
+    """Free text (written by a model, a tool or the audited code) shown as text.
+
+    One line, no HTML, no link, no image, no table cell: the content of the
+    audited repository must not be able to shape the report.
+    """
+    s = " ".join(str(text).split())
+    s = s.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
+    s = re.sub(r"([\\`*_\[\]|~])", r"\\\1", s)
+    s = s.replace("://", ":&#47;&#47;")
+    return re.sub(r"(?i)\bwww\.", "www&#46;", s)
+
+
+def md_code(text) -> str:
+    return "`" + " ".join(str(text).split()).replace("`", "'").replace("|", "¦") + "`"
+
+
+def commit_sha(root: Path, ref: str) -> str:
+    """Full SHA of a commit or tag. A name that git would read as an option is refused."""
+    if not ref or ref[0] in "-:" or "{/" in ref:  # {/text} and :/text: search the messages, which may hold a secret
+        raise RuntimeError(f"not the name of a commit: {ref[:80]!r}")
+    return git(root, "rev-parse", "--verify", "--quiet", ref + "^{commit}").strip()
+
+
 def head_sha(root: Path, ref: str = "HEAD") -> str | None:
     try:
-        return git(root, "rev-parse", ref).strip() or None
+        return commit_sha(root, ref) or None
     except RuntimeError:
         return None
+
+
+def agents_for(registry: dict, mode: str) -> list[dict]:
+    """Agents of the registry used in `mode` ('review' or 'audit')."""
+    return [a for a in registry["agents"] if mode in a.get("modes", ["review"])]
+
+
+# Read-only SQL allowed against a live database (see audit-policy.yaml#live).
+_SQL_FORBIDDEN = set(
+    "insert update delete drop alter create grant revoke truncate copy call do set vacuum refresh comment lock "
+    "into execute share prepare listen notify reindex cluster analyze explain table with merge".split())
+_SQL_NOT_CALLS = set(
+    "exists in and or not where on any all from join select as by then when else case having over filter "
+    "union except intersect distinct between is limit offset".split())
+_SQL_END_FROM = {"where", "group", "order", "having", "limit", "offset", "union", "except", "intersect", "window"}
+_SQL_TOKEN = re.compile(r"[a-z_][a-z0-9_.]*|\d+(?:\.\d+)?|\S", re.I)
+
+
+def readonly_sql_errors(sql: str, live_policy: dict) -> list[str]:
+    """Why `sql` may not be run against a live database (empty list == allowed).
+
+    Allowed: one plain SELECT statement, reading only the catalogue and
+    statistics relations and calling only the functions named in the audit
+    policy (so no business table, no pg_read_file, dblink, set_config...).
+    Deliberately stricter than SQL: what is not recognised is refused.
+    """
+    errors: list[str] = []
+    text = sql.strip()
+    for bad in (";", "--", "/*", '"', "\\", "$"):
+        if bad in text:
+            errors.append(f"'{bad}' is not allowed (one statement, no comment, no quoted identifier, no escape)")
+    text = re.sub(r"'(?:[^']|'')*'", " 0 ", text)  # string literals are data
+    if "'" in text:
+        errors.append("unbalanced quote")
+    if not text.isascii():  # PostgreSQL accepts them in names, the tokens below do not
+        errors.append("only ASCII characters are allowed outside string literals")
+    if re.search(r"(?<![\w.])\d[\d.]*[a-z_]", text, re.I):  # `1e5from t`: PostgreSQL < 15 reads a FROM there
+        errors.append("a number must be followed by a space")
+    tokens = [m.group(0).lower() for m in _SQL_TOKEN.finditer(text)]
+    if not tokens or tokens[0] != "select":
+        errors.append("must start with SELECT")
+    forbidden = sorted(set(tokens) & _SQL_FORBIDDEN)
+    if forbidden:
+        errors.append(f"forbidden keyword(s): {', '.join(forbidden)}")
+    relations = {r.lower() for r in live_policy.get("allowed_relations", [])}
+    functions = {f.lower() for f in live_policy.get("allowed_functions", [])}
+    in_from = [False]  # one entry per parenthesis depth
+    for i, tok in enumerate(tokens):
+        nxt = tokens[i + 1] if i + 1 < len(tokens) else ""
+        if tok == "(":
+            in_from.append(False)
+        elif tok == ")":
+            if len(in_from) == 1:
+                errors.append("unbalanced parenthesis")
+                break
+            in_from.pop()
+        elif tok in _SQL_END_FROM:
+            in_from[-1] = False
+            if i and tokens[i - 1] == "as":
+                errors.append(f"'{tok}' is not allowed as an alias")
+        elif tok.endswith(".") and (tok == "." or nxt != "*"):
+            errors.append("a dot must be written without space (so that the whole name is checked)")
+        elif tok == "," and in_from[-1]:
+            errors.append("comma joins are not allowed (use JOIN so that every relation is checked)")
+        if tok in ("from", "join"):
+            in_from[-1] = True
+            subquery = nxt == "(" and tokens[i + 2:i + 3] == ["select"]
+            if not subquery and nxt not in relations:
+                errors.append(f"relation '{nxt}' is not a catalogue or statistics relation allowed by the policy")
+        elif nxt == "(" and re.match(r"[a-z_]", tok) and tok not in _SQL_NOT_CALLS and tok not in functions:
+            errors.append(f"function '{tok}' is not allowed by the policy")
+    return list(dict.fromkeys(errors))
+
+
+_SQL_SKIP = re.compile(r"(?<!\w)[eE]'(?:[^'\\]|\\.|'')*'|'(?:[^']|'')*'|\"(?:[^\"]|\"\")*\"|--[^\n]*|/\*"
+                       r"|(?<![\w$])\$(?:[A-Za-z_]\w*)?\$", re.S)
+_SQL_DO = re.compile(r"(?i)\bdo\s+(?:language\s+\w+\s+)?\Z")
+_SQL_MARK = re.compile(r"/\*|\*/")
+
+
+def sql_comment_end(sql: str, pos: int) -> int:
+    """End of the block comment opened just before `pos`: PostgreSQL comments nest."""
+    depth = 1
+    while depth and (mark := _SQL_MARK.search(sql, pos)):
+        depth += 1 if mark.group(0) == "/*" else -1
+        pos = mark.end()
+    return len(sql) if depth else pos
+
+
+def blank_sql_comments(sql: str, literals: bool = False) -> str:
+    """The same text, comments replaced by spaces (positions are kept).
+
+    `literals`: also what is not executed by the file itself, strings and bodies of functions (not those of DO).
+    """
+    out, pos = [], 0
+    while m := _SQL_SKIP.search(sql, pos):
+        token, end = m.group(0), m.end()
+        kept = token
+        if token == "/*":
+            end = sql_comment_end(sql, end)
+            kept = ""
+        elif token.startswith("--"):
+            kept = ""
+        elif token[0] == "$":
+            close = sql.find(token, end)
+            body_end = len(sql) if close < 0 else close
+            end = body_end + (len(token) if close >= 0 else 0)
+            executed = not literals or bool(_SQL_DO.search(sql[max(0, m.start() - 60):m.start()]))
+            kept = token + blank_sql_comments(sql[m.end():body_end], literals) + sql[body_end:end] if executed else ""
+        elif literals and token[0] != '"':
+            kept = ""
+        out += [sql[pos:m.start()], kept or " " * (end - m.start())]
+        pos = end
+    return "".join(out) + sql[pos:]
+
+
+# Files that contain tests (shared by the application map and the project checks).
+TEST_GLOBS = ["**/*.test.*", "**/*.spec.*", "**/__tests__/**", "tests/**", "**/tests/**", "test/**",
+              "**/test/**", "spec/**", "**/*_spec.rb", "e2e/**", "**/e2e/**", "**/cypress/**",
+              "**/test_*.py", "**/*_test.py", "**/*_test.go"]
+_TEST_CLASS = re.compile(r"(^|/|[a-z0-9_])Tests?\.(java|kt|cs|scala|php)$")  # case matters: Latest.java is not a test
+
+
+# .env.example, example.env: the marker is the last part of the name. Not .env.example.local.
+_ENV_EXAMPLE = re.compile(r"(^|[._-])(examples?|samples?|template|dist|defaults)(\.env)?$")
+# credentials.sample.json: also before the extension of a configuration file. Not example.pem.
+_EXAMPLE = re.compile(r"(^|[._-])(examples?|samples?|template|dist|defaults)(\.(json|ya?ml|toml))?$")
+_NOT_CODE = r"(?!(?:.*\.)?(?:ts|tsx|js|jsx|mjs|cjs|py|rb|go|rs|java|kt|cs|php|sh|md|mdx|vue|svelte|html)$)"
+_BACKUP = re.compile(r"(\.(bak|old|orig|save|backup|swp)|~)+$")
+_ENV_NAME = re.compile(rf"\.env(rc)?(\.|$)|\.env(rc)?[-_]{_NOT_CODE}|.+\.env$|.+\.env[._-]{_NOT_CODE}|\.dev\.vars(\.|$)")
+_SECRET_NAME = re.compile(
+    rf".+\.(pem|key|p8|p12|pfx|jks|keystore|ppk|kdbx)$|id_(rsa|dsa|ecdsa|ed25519)$|\.(netrc|pypirc|pgpass|htpasswd|dockercfg)$"
+    rf"|\.npmrc$|\.yarnrc(\.yml)?$|.+\.tfstate(\..+)?$|(.*[._-])?kubeconfig([._-]{_NOT_CODE}.*)?$|(.*[._-])?secrets?\.(json|ya?ml|toml)$"
+    rf"|(.*[._-])?(service[._-]?account|client[._-]?secret)[\w.-]*\.json$|(.*[._-])?credentials(\.json)?$")
+_SECRET_PATH = re.compile(r"(^|/)(\.docker/config\.json|\.kube/config)$")
+
+
+def _file_name(path: str) -> str:
+    """Name to compare: without case (as a disk that ignores it does), without the suffix of a backup."""
+    return _BACKUP.sub("", unicodedata.normalize("NFC", path.rsplit("/", 1)[-1]).casefold())
+
+
+def is_env_file(path: str) -> bool:
+    """A .env file that may hold real values (not .env.example and the like)."""
+    name = _file_name(path)
+    return bool(_ENV_NAME.match(name)) and not _ENV_EXAMPLE.search(name)
+
+
+def is_secret_file(path: str) -> bool:
+    """.env, private key or credentials file, by its name: never given to a reviewer."""
+    name = _file_name(path)
+    return is_env_file(path) or bool(_SECRET_PATH.search(unicodedata.normalize("NFC", path).casefold())) \
+        or (bool(_SECRET_NAME.match(name)) and not _EXAMPLE.search(name))
+
+
+# Data that may be real (people, customers; a notebook keeps the rows it displayed): never given to a model without the user's agreement.
+DATA_EXT = {".tfvars", ".ipynb", ".csv", ".tsv", ".jsonl", ".ndjson", ".dump", ".ldif", ".har", ".log", ".xls", ".xlsx", ".xlsm", ".ods",
+            ".sqlite", ".sqlite3", ".db", ".db3", ".mdb", ".accdb", ".parquet", ".avro", ".eml", ".mbox", ".msg", ".vcf",
+            ".pdf", ".doc", ".docx", ".odt", ".rtf", ".ppt", ".pptx"}
+_PACKED = re.compile(r"(?i)(\.(bak|old|orig|save|backup|swp|gz|bz2|xz|zst)|~)+$")
+_LOG = re.compile(r"(?i)\.log(?:[._-]\d+)*$")  # app.log.1, app.log.2026-01-31
+_DATA_PATH = re.compile(r"(?i)(^|/)(data|datasets?|seeds?|dumps?|exports?|backups?)/|(^|[/._-])(seeds?|dump|export|backup)([._-][^/]*)?$")
+_LOCK = re.compile(r"(?i)(^|/)(package-lock|npm-shrinkwrap|packages\.lock|composer\.lock|deno\.lock|bun\.lock)(\.json)?$")
+DATA_MIN_BYTES = 200_000  # a JSON or XML file this large is data, wherever it is
+
+
+def is_data(path: str, size: int = 0) -> bool:
+    path = _PACKED.sub("", path)
+    ext = Path(path).suffix.lower()
+    if ext in DATA_EXT or _LOG.search(path):
+        return True
+    if ext not in (".json", ".sql", ".xml") or _LOCK.search(path) or match_any(path, ["**/migrations/**", "**/migration/**"]):
+        return False
+    return bool(_DATA_PATH.search(path)) or (ext != ".sql" and size > DATA_MIN_BYTES)
+
+
+def is_test_path(path: str) -> bool:
+    return bool(match_any(path, TEST_GLOBS) or _TEST_CLASS.search(path))
+
+
+# --------------------------------------------------------------------------- #
+# Cleaning of tool output and production evidence
+# --------------------------------------------------------------------------- #
+# Best effort: known formats only. A name or a free text about a person is not
+# recognised, which is why logs must be avoided when they may hold such data.
+# Whole block, also with escaped line ends, up to its end or the end of the text.
+PEM = re.compile(r"-----BEGIN [A-Z0-9 ]{0,40}PRIVATE KEY(?: BLOCK)?-----[\s\S]*?"
+                 r"(?:-----END [A-Z0-9 ]{0,40}PRIVATE KEY(?: BLOCK)?-----|\Z)")
+
+
+# The same with a real body: a header alone in a program or a document is not a key.
+PEM_BODY = re.compile(r"-----BEGIN [A-Z0-9 ]{0,40}PRIVATE KEY(?: BLOCK)?-----(?:\\[nr]|[\s\"'+,])*[A-Za-z0-9+/=]{40}")
+
+
+def _nir(m: re.Match[str]) -> str:
+    """French social security number: valid key, or the usual grouping when the key is missing."""
+    raw = re.sub(r"[ .-]", "", m.group(0)).upper()
+    number = raw[:13].replace("2A", "19", 1) if raw[5:7] == "2A" else raw[:13].replace("2B", "18", 1) if raw[5:7] == "2B" else raw[:13]
+    if len(raw) == 15:
+        return "<nir>" if number.isdigit() and 97 - int(number) % 97 == int(raw[13:]) else m.group(0)
+    return "<nir>" if len(re.findall(r"[ .-]", m.group(0))) >= 4 else m.group(0)
+
+
+def _card(m: re.Match[str]) -> str:
+    digits = [int(c) for c in m.group(0) if c.isdigit()][::-1]
+    if digits[:-3:-1] == [2, 0]:  # no card starts with 20: a timestamp (version of a migration)
+        return m.group(0)
+    total = sum(d if i % 2 == 0 else (d * 2 - 9 if d > 4 else d * 2) for i, d in enumerate(digits))
+    return "<card>" if total % 10 == 0 else m.group(0)
+
+
+_SCRUBBERS = [
+    ("jwt", re.compile(r"(?<![A-Za-z0-9_-])eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]+"), "<jwt>"),
+    ("authorization", re.compile(r"(?i)(\bauthorization[\"']?\s{0,5}[:=]\s{0,5}[\"']?)(?!<)[^\r\n\"'<>]{1,2000}"), r"\1<secret>"),
+    ("cookie", re.compile(r"(?i)(\bcookie[\"']?\s{0,5}[:=]\s{0,5}[\"']?)(?!<)[^\r\n\"'<>]{1,4000}"), r"\1<secret>"),
+    ("bearer", re.compile(r"(?i)\bbearer\s+[A-Za-z0-9._~+/=-]{16,}"), "Bearer <token>"),
+    ("url-password", re.compile(r"(://[^\s:/@]{0,200}):(?!<)[^\s\"'<>]{1,500}@"), r"\1:<secret>@"),
+    ("assigned-secret", re.compile(
+        r"(?i)((?:password|passwd|secret|token|api[_-]?key)[\w-]{0,60}[\"']?\s{0,20}[=:]\s{0,20})[\"']?(?!<)[^\s\"',;<>]{6,}[\"']?"),
+     r"\1<secret>"),
+    ("url-parameter", re.compile(r"([?&][\w.\[\]-]{1,60}=)[^&\s\"'#<>]+"), r"\1<value>"),
+    ("row-values", re.compile(r"(?i)(Key \([^)\n]{0,500}\)=\().{0,2000}?\)(?=\s|$|[.,;])"), r"\1<redacted>)"),
+    ("row-values", re.compile(r"(?i)(Failing row contains \().*"), r"\1<redacted>)"),
+    ("row-values", re.compile(r"(?i)(invalid input (?:syntax|value) for [^:\n]{1,200}: )\"[^\"]*\""), r"\1<redacted>"),
+    ("email", re.compile(r"[A-Za-z0-9._%+-]{1,64}(?:@|%40)[A-Za-z0-9.-]{1,253}\.[A-Za-z]{2,}\b"), "<email>"),
+    ("ip", re.compile(r"\b(?:(?:25[0-5]|2[0-4]\d|1?\d?\d)\.){3}(?:25[0-5]|2[0-4]\d|1?\d?\d)\b"), "<ip>"),
+    ("ip", re.compile(r"(?i)(?<![\w:])(?:(?:[0-9a-f]{1,4}:){7}[0-9a-f]{1,4}"
+                      r"|(?:[0-9a-f]{1,4}:){1,6}(?::[0-9a-f]{1,4}){1,6})(?![\w:])"), "<ip>"),
+    ("nir", re.compile(r"(?<![\w.+-])[1-478][ .-]?\d{2}[ .-]?(?:0[1-9]|1[0-2]|[2-9]\d)[ .-]?(?:\d{2}|2[ABab])"
+                       r"[ .-]?\d{3}[ .-]?\d{3}(?:[ .-]?\d{2})?(?![\w-])"), _nir),
+    ("card", re.compile(r"(?<![\w.+-])[2-6]\d{3}(?:[ -]?\d){9,15}(?![\w-])"), _card),
+    ("phone", re.compile(r"(?<![\w.+-])(?:\+\d{1,3}(?:[ .-]?\d){8,12}|0[1-9](?:[ .-]?\d{2}){4})(?![\w.-])"), "<phone>"),
+]
+
+
+_SECRET_KEY = re.compile(r"(?i)(password|passwd|secret|token|api[_-]?key|authorization|cookie)$")
+
+
+def scrub_patterns(security_policy: dict) -> list[tuple]:
+    """(name, pattern, replacement: text or function). The key block goes first: its header alone is a secret pattern."""
+    return [("private-key-block", PEM, "<secret>")] + [(p["id"], re.compile(p["regex"]), "<secret>")
+            for p in security_policy.get("secret_patterns", [])] + _SCRUBBERS
+
+
+def report_patterns() -> list[tuple]:
+    """For a text that quotes code: personal data and complete secrets, but not what is ordinary in code
+    (`token = req.query.token`, `0.0.0.0`, `?page=${n}`)."""
+    return [s for s in _SCRUBBERS if s[0] in ("jwt", "url-password", "row-values", "email", "nir", "card", "phone")]
+
+
+def scrub(value, patterns: list[tuple], counts: dict[str, int] | None = None):
+    """Copy of `value` without the secrets and personal identifiers recognised by `patterns`."""
+    if isinstance(value, str):
+        for name, rx, repl in patterns:
+            if callable(repl):
+                n = sum(1 for m in rx.finditer(value) if repl(m) != m.group(0))
+                value = rx.sub(repl, value)
+            else:
+                value, n = rx.subn(repl, value)
+            if n and counts is not None:
+                counts[name] = counts.get(name, 0) + n
+        return value
+    if isinstance(value, list):
+        return [scrub(v, patterns, counts) for v in value]
+    if isinstance(value, dict):
+        out = {}
+        for k, v in value.items():
+            if v and not isinstance(v, bool) and _SECRET_KEY.search(str(k)):
+                if counts is not None:
+                    counts["assigned-secret"] = counts.get("assigned-secret", 0) + 1
+                v = "<secret>"
+            out[scrub(k, patterns, counts)] = scrub(v, patterns, counts)
+        return out
+    return value
+
+
+def permission_profile(policy: dict, name: str) -> dict:
+    """A profile of the permissions policy with what it inherits (scripts are added)."""
+    prof = policy["profiles"][name]
+    base = policy["profiles"][prof["inherits"]] if "inherits" in prof else {}
+    return {**base, **{k: v for k, v in prof.items() if k != "inherits"},
+            "scripts": {**(base.get("scripts") or {}), **(prof.get("scripts") or {})}}
 
 
 def load_script(name: str):

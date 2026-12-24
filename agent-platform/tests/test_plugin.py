@@ -43,8 +43,7 @@ class PluginBuildTest(unittest.TestCase):
             self.assertIn(key, market)
         hooks = json.loads((PLUGIN / "hooks/hooks.json").read_text())
         pre = hooks["hooks"]["PreToolUse"][0]
-        for tool in ("Bash", "Write", "Edit", "WebFetch"):
-            self.assertIn(tool, pre["matcher"].split("|"))
+        self.assertEqual(pre["matcher"], "*")  # a tool that nobody foresaw is refused too
         self.assertIn("--only-review-agents", pre["hooks"][0]["command"])
 
     def test_paths_point_inside_the_plugin(self):
@@ -60,7 +59,7 @@ class PluginBuildTest(unittest.TestCase):
             self.assertIn("Write", fm["disallowedTools"])
             self.assertNotIn("hooks", fm)  # ignored for plugin agents: the hook is plugin-level
             tools = [t.strip() for t in fm["tools"].split(",")]
-            self.assertTrue(set(tools) <= {"Read", "Grep", "Glob", "Bash", "Agent"}, tools)
+            self.assertTrue(set(tools) <= {"Bash", "Agent"}, tools)
             for skill in fm["skills"]:
                 self.assertTrue(skill.startswith("agent-platform:"), skill)
                 self.assertTrue((PLUGIN / "skills" / skill.split(":")[1] / "SKILL.md").exists(), skill)
@@ -96,7 +95,7 @@ class PluginRuntimeTest(unittest.TestCase):
         return json.loads(r.stdout)
 
     def gate(self, reports_dir: Path, sha: str) -> tuple[int, dict]:
-        out = reports_dir / "gate.json"
+        out = reports_dir / ".agent-reports/gate.json"
         r = run([sys.executable, self.script("quality-gate.py"), "--root", str(self.repo.path),
                  "--reports", str(reports_dir), "--commit", sha, "--base", self.base, "--head", "HEAD",
                  "--out", str(out)])
@@ -199,7 +198,10 @@ class PluginGuardTest(unittest.TestCase):
         self.assertEqual(self.hook({"tool_name": "Bash", "agent_type": "agent-platform:code-reviewer",
                                     "tool_input": {"command": ok}}), 0)
         self.assertEqual(self.hook({"tool_name": "Bash", "agent_type": "agent-platform:code-reviewer",
-                                    "tool_input": {"command": "git diff HEAD~1 --stat"}}), 0)
+                                    "tool_input": {"command": f'python3 "{root}/repo-read.py" diff HEAD~1 HEAD'}}), 0)
+        for tool in ("Read", "Grep", "Glob", "NewTool"):
+            self.assertEqual(self.hook({"tool_name": tool, "agent_type": "agent-platform:code-reviewer",
+                                        "tool_input": {"file_path": "README.md"}}), 2)
         bad = f'python3 "{root}/save-reports.py" --dir x'
         self.assertEqual(self.hook({"tool_name": "Bash", "agent_type": "agent-platform:code-reviewer",
                                     "tool_input": {"command": bad}}), 2)

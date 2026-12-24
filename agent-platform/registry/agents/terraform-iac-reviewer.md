@@ -21,10 +21,10 @@ de déploiement — tels que détectés par `detect-impact.py`, ou
 ## Méthode
 1. Liste les fichiers IaC du diff.
 2. Applique les skills `terraform-iac-review` et `infra-security`.
-3. Outils, s'ils sont installés (lecture seule) : `terraform fmt -check`,
-   `terraform validate` (sans backend distant : `terraform init -backend=false`
-   n'est permis que dans un répertoire temporaire, sinon `SKIPPED`), `tflint`,
-   `checkov -d <dir>`, `trivy config <dir>`, `conftest test`.
+3. Outils : ne les lance pas toi-même (ils chargent la configuration du dépôt
+   analysé, qui peut désigner du code à exécuter). Lis les résultats de TFLint,
+   Checkov et Trivy dans `static-analysis.json` ; un outil qui n'y figure pas est
+   `SKIPPED`.
 4. Un plan Terraform n'est analysé que s'il est fourni (fichier JSON) ; ne le
    génère pas contre un backend réel.
 5. Signale explicitement toute ressource susceptible d'être détruite ou

@@ -5,7 +5,7 @@ Output (generated, do not edit by hand):
   plugin/                         the plugin `agent-platform`
     .claude-plugin/plugin.json
     agents/<id>.md                review agents (namespaced agent-platform:<id>)
-    skills/<skill>/...            domain skills + /agent-platform:review* workflows
+    skills/<skill>/...            domain skills + /agent-platform:review* and :audit workflows
     hooks/hooks.json              read-only guard, scoped to the review agents
     scripts/ policies/ schemas/ registry/   deterministic runtime
   .claude-plugin/marketplace.json  makes this repository a plugin marketplace
@@ -33,13 +33,15 @@ PLUGIN_DIR = "plugin"
 PLUGIN_NAME = gen.PLUGIN_NAME
 MARKETPLACE_NAME = "agent-platform"
 # Runtime needed inside the plugin (no generators, no installer, no CI runner).
-RUNTIME_SCRIPTS = ["aplib.py", "detect-impact.py", "detect-stack.py", "guard-readonly.py",
-                   "quality-gate.py", "run-static-analysis.py", "save-reports.py"]
+RUNTIME_SCRIPTS = ["aplib.py", "audit-report.py", "detect-impact.py", "detect-stack.py", "guard-readonly.py",
+                   "live-evidence.py", "map-app.py", "quality-gate.py", "repo-read.py", "run-deps-audit.py", "run-project-checks.py",
+                   "run-static-analysis.py", "save-reports.py"]
 RUNTIME_DATA = ["policies/review-policy.yaml", "policies/security-policy.yaml",
-                "policies/permissions-policy.yaml", "policies/exceptions.yaml",
+                "policies/permissions-policy.yaml", "policies/exceptions.yaml", "policies/audit-policy.yaml",
                 "schemas/review-result.schema.json", "schemas/quality-gate.schema.json",
+                "schemas/audit-report.schema.json",
                 "registry/agents.yaml", "registry/skills.yaml"]
-GUARDED_TOOLS = "Bash|Write|Edit|MultiEdit|NotebookEdit|WebFetch|WebSearch"
+GUARDED_TOOLS = "*"  # a tool that this version does not know is refused to reviewers
 
 PLUGIN_MARK = (f"<!-- {aplib.GENERATED_MARKER} (build-plugin.py) — do not edit: edit the registry "
                "of the source repository, then run agent-platform/scripts/build-plugin.py -->")
@@ -73,11 +75,7 @@ def build_outputs(root: Path) -> dict[str, str]:
     skills_reg = aplib.load_yaml(paths["skills_registry"])
     repo_outputs = gen.build_outputs(root, ["claude"])  # fills gen.PENDING (descriptions)
     perms = aplib.load_yaml(paths["permissions_policy"])
-    profiles = {}
-    for name, prof in perms["profiles"].items():
-        merged = dict(perms["profiles"].get(prof.get("inherits"), {})) if prof.get("inherits") else {}
-        merged.update({k: v for k, v in prof.items() if k != "inherits"})
-        profiles[name] = merged
+    profiles = {name: aplib.permission_profile(perms, name) for name in perms["profiles"]}
     ctx = {"profiles": profiles, "forbidden": perms["forbidden_actions"],
            "model_profiles": reg["model_profiles"], "finding_required": gen.finding_required()}
     version = plugin_version(root)
@@ -86,13 +84,14 @@ def build_outputs(root: Path) -> dict[str, str]:
 
     out[f"{P}/.claude-plugin/plugin.json"] = json.dumps({
         "name": PLUGIN_NAME,
-        "displayName": "Agent Platform — revue de code multi-agents",
+        "displayName": "Agent Platform — revue de code et audit d'application",
         "version": version,
-        "description": ("Revue de code hiérarchique en lecture seule (code, sécurité, PostgreSQL, IaC) "
-                        "avec routage et Quality Gate déterministes."),
+        "description": ("Revue de code multi-agents en lecture seule (code, sécurité, PostgreSQL, IaC, IA) avec "
+                        "Quality Gate déterministe, et audit complet d'une application ou d'un SaaS (notes par "
+                        "domaine, priorités, feuille de route), code et application en service."),
         "author": {"name": "agent-platform"},
         "license": "UNLICENSED",
-        "keywords": ["code-review", "security", "postgresql", "terraform", "quality-gate"],
+        "keywords": ["code-review", "audit", "saas", "security", "postgresql", "terraform", "quality-gate"],
     }, indent=2, ensure_ascii=False) + "\n"
 
     for agent in reg["agents"]:
@@ -112,7 +111,7 @@ def build_outputs(root: Path) -> dict[str, str]:
 
     guard = 'python3 "${CLAUDE_PLUGIN_ROOT}/scripts/guard-readonly.py" --only-review-agents'
     out[f"{P}/hooks/hooks.json"] = json.dumps({"hooks": {"PreToolUse": [
-        {"matcher": GUARDED_TOOLS, "hooks": [{"type": "command", "command": guard}]}]}},
+        {"matcher": GUARDED_TOOLS, "hooks": [{"type": "command", "command": guard, "timeout": 60}]}]}},
         indent=2) + "\n"
 
     platform = root / "agent-platform"
@@ -127,7 +126,8 @@ def build_outputs(root: Path) -> dict[str, str]:
         "owner": {"name": "agent-platform"},
         "description": "Plateforme de revue de code multi-agents (plugin Claude Code).",
         "plugins": [{"name": PLUGIN_NAME, "source": f"./{P}",
-                     "description": "Revue de code multi-agents en lecture seule avec Quality Gate déterministe.",
+                     "description": ("Revue de code multi-agents en lecture seule avec Quality Gate déterministe, "
+                                     "et audit complet d'une application."),
                      "category": "code-review"}],
     }, indent=2, ensure_ascii=False) + "\n"
     del repo_outputs
@@ -163,15 +163,22 @@ dépôt Git une fois le plugin installé.
 
 ## Garanties
 
-- Les agents de revue n'ont que `Read`, `Grep`, `Glob`, `Bash` (+ `Agent` pour
-  l'orchestrateur) ; un hook `PreToolUse` (`hooks/hooks.json`) n'autorise dans
-  ces agents que des commandes shell de lecture (liste blanche). La session
-  principale et les autres agents ne sont pas concernés par ce hook.
+- Les agents de revue n'ont que `Bash` (+ `Agent` pour l'orchestrateur) ; un hook
+  `PreToolUse` (`hooks/hooks.json`) n'y laisse passer que les scripts de lecture de la
+  plateforme, surtout `repo-read.py`. Ailleurs, ce hook ne bloque rien : il vous demande
+  seulement de confirmer quand l'agent principal écrit que vous avez donné un accord.
 - Le verdict PASS / FAIL / INCOMPLETE est calculé par `scripts/quality-gate.py`,
   sans LLM.
 - Politiques : celles du dépôt analysé (`agent-platform/policies/`) si elles
   existent, sinon celles du plugin. Un dépôt peut durcir les règles, jamais les
   assouplir (reviewers obligatoires, CRITICAL/HIGH bloquants, secret-scan).
+- Audit : `/{PLUGIN_NAME}:audit` lit tous les fichiers suivis par Git (exclusions
+  listées avec leur raison), calcule les notes par script et présente comme
+  « non évalué » ce qui n'a pas été lu. Avec `live`, l'agent principal relève
+  aussi des preuves en lecture seule sur l'application en service, après
+  confirmation de la cible, avec les seules opérations de
+  `policies/audit-policy.yaml` (catalogue et statistiques, jamais les lignes des
+  tables métier). Cette politique vient toujours du plugin.
 - Rapports : `.agent-reports/` dans le dépôt analysé (ajouté à
   `.git/info/exclude` s'il n'est pas déjà ignoré).
 

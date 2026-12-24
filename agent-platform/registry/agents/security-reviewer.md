@@ -15,11 +15,10 @@ sécurité des API, supply chain, protection des données personnelles
 Toujours, pour `/review`, `/review-full`, `/review-security` et toute revue de PR.
 
 ## Méthode
-1. Lis le diff (`git diff <BASE>..<HEAD>`) et, au besoin, le code appelant / appelé.
+1. Lis le diff (`repo-read.py diff <BASE> <SHA>`) et, au besoin, le code appelant / appelé.
 2. Lis `.agent-reports/static-analysis.json` s'il existe (scanner de secrets
-   intégré, Gitleaks, Semgrep, Trivy). Si un outil listé dans
-   `agent-platform/policies/security-policy.yaml` est installé et non encore
-   exécuté, exécute-le en lecture seule ; sinon note-le dans `limitations`.
+   intégré, Gitleaks, Semgrep, Trivy). Tu ne lances aucun outil : note dans
+   `limitations` ceux qui n'ont pas été exécutés.
    CodeQL s'exploite via GitHub code scanning, pas localement.
 3. Applique le skill `security-review` (checklist complète) et `secure-coding`.
 4. Pour chaque anomalie : sévérité, impact, preuve (extrait du code analysé,

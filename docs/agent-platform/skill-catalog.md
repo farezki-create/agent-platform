@@ -10,16 +10,20 @@ Source : `.agents/skills/<skill>/SKILL.md` (standard Agent Skills). Miroir Claud
 |---|---|---|
 | `code-review` | `code-reviewer` | Revue de code générale d'un diff, d'une branche ou d'une PR : bugs, régressions, qualité, architecture, conventions, tests. |
 | `security-review` | `security-reviewer` | Revue de sécurité d'un diff ou d'une PR (OWASP Top 10, API Top 10, authz, secrets, injections, données personnelles et de santé, supply chain). |
-| `postgresql-code-review` | `postgresql-code-review` | Revue PostgreSQL/Supabase : requêtes, index, N+1, transactions, verrous, contraintes, RLS, requêtes paramétrées, migrations sûres et réversibles. |
+| `postgresql-code-review` | `postgresql-code-review`, `saas-product-reviewer`, `performance-reviewer`, `production-reviewer` | Revue PostgreSQL/Supabase : requêtes, index, N+1, transactions, verrous, contraintes, RLS, requêtes paramétrées, migrations sûres et réversibles. |
 | `terraform-iac-review` | `terraform-iac-reviewer` | Revue Terraform et Infrastructure as Code (HCL, Dockerfile, compose, Kubernetes/Helm, manifestes PaaS) : modules, providers, state, IAM, réseau, chiffrement, secrets, HA, coûts, destructions. |
 | `ai-llm-review` | `ai-llm-reviewer` | Revue du code qui utilise des modèles d'IA (LLM, vision, transcription, embeddings, RAG, agents) : injection de prompt, données de santé envoyées aux fournisseurs, sorties non validées, agentivité, traçabilité, supervision humaine, coûts, preuves AI Act. |
+| `saas-readiness-review` | `saas-product-reviewer` | Audit de la logique SaaS d'une application : isolation entre clients, rôles et permissions côté serveur, invitations et départs, abonnements et paiements (webhooks, idempotence, limites de l'offre), quotas, administration, suppression de compte et export. |
+| `privacy-review` | `privacy-reviewer` | Audit technique des données personnelles : inventaire, stockage, envoi à des prestataires et pays, journaux et mesure d'audience, consentement, conservation, suppression, export, chiffrement, données de santé (HDS). |
+| `frontend-ux-review` | `frontend-ux-reviewer` | Audit de l'interface à partir du code : accessibilité WCAG 2.2 AA (clavier, focus, noms, libellés, erreurs), états de chargement / vide / erreur, formulaires, navigation et impasses, affichage mobile, cohérence, textes et traduction. |
+| `live-audit` | `production-reviewer` | Interprétation de preuves en lecture seule relevées sur une application en service (conseils de la base, catalogue RLS et index, requêtes lentes, erreurs, déploiements, en-têtes HTTP) et comparaison avec le code. |
 
 ## frontend
 
 | Skill | Utilisé par | Description |
 |---|---|---|
-| `app-frontend-api-service` | — | Implémenter ou modifier la couche d'accès aux API côté frontend (client Supabase, fetch, hooks TanStack Query, validation Zod, gestion d'erreurs). |
-| `app-frontend-feature` | — | Développer une fonctionnalité frontend complète (pages, composants, formulaires, état, accessibilité, i18n) en respectant le design system existant. |
+| `app-frontend-api-service` | `performance-reviewer` | Implémenter ou modifier la couche d'accès aux API côté frontend (client Supabase, fetch, hooks TanStack Query, validation Zod, gestion d'erreurs). |
+| `app-frontend-feature` | `frontend-ux-reviewer` | Développer une fonctionnalité frontend complète (pages, composants, formulaires, état, accessibilité, i18n) en respectant le design system existant. |
 | `app-frontend-local-env` | — | Installer, lancer et diagnostiquer l'environnement de développement frontend (dépendances, variables, serveur de dev, build). |
 | `app-frontend-test-debug` | — | Écrire, exécuter et déboguer les tests frontend (Vitest/Jest, Testing Library, MSW, Playwright) et diagnostiquer les bugs d'interface. |
 
@@ -46,13 +50,13 @@ Source : `.agents/skills/<skill>/SKILL.md` (standard Agent Skills). Miroir Claud
 | Skill | Utilisé par | Description |
 |---|---|---|
 | `git-workflow` | `code-reviewer` | Bonnes pratiques Git : périmètre d'une revue (base, merge-base, SHA), branches, commits atomiques et conventionnels, PR, historique propre. |
-| `clean-code` | `code-reviewer` | Lisibilité et maintenabilité : nommage, fonctions courtes, responsabilité unique, duplication, complexité, gestion d'erreurs explicite, code mort. |
-| `software-architecture` | `code-reviewer` | Architecture logicielle : séparation des responsabilités, couches et dépendances, SOLID, frontières de modules, contrats, décisions (ADR). |
-| `secure-coding` | `security-reviewer`, `postgresql-code-review`, `ai-llm-reviewer` | Règles de codage sécurisé applicables à l'écriture et à la revue : validation d'entrée, encodage de sortie, requêtes paramétrées, gestion des secrets, authz serveur, journalisation sûre. |
-| `testing-strategy` | `code-reviewer` | Stratégie de tests : pyramide (unitaires, intégration, e2e), couverture des comportements modifiés, tests de sécurité/RLS, tests de migration, non-régression. |
+| `clean-code` | `code-reviewer`, `frontend-ux-reviewer` | Lisibilité et maintenabilité : nommage, fonctions courtes, responsabilité unique, duplication, complexité, gestion d'erreurs explicite, code mort. |
+| `software-architecture` | `code-reviewer`, `reliability-reviewer` | Architecture logicielle : séparation des responsabilités, couches et dépendances, SOLID, frontières de modules, contrats, décisions (ADR). |
+| `secure-coding` | `security-reviewer`, `postgresql-code-review`, `ai-llm-reviewer`, `saas-product-reviewer`, `privacy-reviewer` | Règles de codage sécurisé applicables à l'écriture et à la revue : validation d'entrée, encodage de sortie, requêtes paramétrées, gestion des secrets, authz serveur, journalisation sûre. |
+| `testing-strategy` | `code-reviewer`, `reliability-reviewer` | Stratégie de tests : pyramide (unitaires, intégration, e2e), couverture des comportements modifiés, tests de sécurité/RLS, tests de migration, non-régression. |
 | `documentation` | `code-reviewer` | Documentation technique utile et à jour : README, guides, ADR, documentation d'API, commentaires expliquant le pourquoi, changelog. |
-| `observability` | `code-reviewer`, `ai-llm-reviewer` | Observabilité : logs structurés sans donnée sensible, métriques, traces, suivi d'erreurs (Sentry), alertes, journaux d'audit. |
-| `performance-analysis` | `code-reviewer`, `postgresql-code-review` | Analyse de performance : requêtes et index, N+1, rendu React, taille de bundle, Web Vitals, cache, coûts d'exécution. |
+| `observability` | `code-reviewer`, `ai-llm-reviewer`, `privacy-reviewer`, `reliability-reviewer`, `production-reviewer` | Observabilité : logs structurés sans donnée sensible, métriques, traces, suivi d'erreurs (Sentry), alertes, journaux d'audit. |
+| `performance-analysis` | `code-reviewer`, `postgresql-code-review`, `performance-reviewer` | Analyse de performance : requêtes et index, N+1, rendu React, taille de bundle, Web Vitals, cache, coûts d'exécution. |
 
 ## workflow
 
@@ -64,3 +68,4 @@ Source : `.agents/skills/<skill>/SKILL.md` (standard Agent Skills). Miroir Claud
 | `review-postgresql` | — | Run only the PostgreSQL / database review on the current changes and validate its report. |
 | `review-terraform` | — | Run only the Terraform / IaC review on the current changes and validate its report. |
 | `review-ai` | — | Run only the AI / LLM review (prompts, model calls, data sent to providers, AI Act evidence) on the current changes and validate its report. |
+| `audit` | — | Audit the whole application (not a diff) - maps it, runs every relevant reviewer on all the code, then gives a score per domain, the top priorities and a roadmap. |

@@ -36,7 +36,6 @@ flowchart TB
   GEN --> CLA[".claude/agents · skills"]
   GEN --> CDX[".codex/agents/*.toml"]
   GEN --> GHC[".github/agents/*.agent.md"]
-  GEN --> OPC[".opencode/agents · commands"]
 
   subgraph RUN["Exécution d'une revue"]
     DI["detect-impact.py<br/>(routage déterministe)"]
@@ -87,7 +86,7 @@ flowchart TB
 ```
 
 Tous les agents de revue sont en **lecture seule**. L'agent principal ne fait
-qu'écrire les rapports **tels quels** (`save-reports.py`) et exécuter les
+qu'écrire les rapports sans les corriger (`save-reports.py`, qui masque seulement les secrets de forme connue) et exécuter les
 scripts déterministes.
 
 ## Séquence d'une revue `/review`
@@ -121,7 +120,7 @@ sequenceDiagram
   P-->>CR: rapport JSON
   T-->>CR: rapport JSON
   CR-->>M: {"reports": [...]}
-  M->>M: save-reports.py (tels quels)
+  M->>M: save-reports.py (secrets masqués, rien d’autre)
   M->>QG: --reports --commit SHA --base B
   QG->>DI: recalcul indépendant de l'impact
   QG-->>M: verdict + quality-gate.md + code de sortie
@@ -130,6 +129,33 @@ sequenceDiagram
 
 En CI, `run-review.py` joue le rôle de l'agent principal **sans LLM** : il lance
 un processus CLI isolé par relecteur requis (en parallèle) puis le Quality Gate.
+
+## Audit d'une application `/audit`
+
+Un flux séparé : les six agents dont `modes` vaut `[audit]` n'entrent ni dans
+`/review`, ni dans la CI, ni dans le Quality Gate.
+
+```mermaid
+flowchart LR
+  MAP["map-app.py<br/>inventaire + lots"] --> REV["relecteurs<br/>un par lot"]
+  SA["run-static-analysis.py --all<br/>run-deps-audit.py<br/>run-project-checks.py"] --> REP
+  LIVE["live-evidence.py<br/>(mode live)"] --> PROD["production-reviewer"]
+  LIVE --> REP
+  REV -->|save-reports.py --agent --lot| REP["audit-report.py<br/>notes, priorités, complétude"]
+  PROD --> REP
+  DUP["duplicates.json<br/>(agent principal)"] --> REP
+  REP --> OUT["audit.md + audit.json"]
+```
+
+| Étape | Garantie |
+|---|---|
+| Cartographie | chaque fichier suivi est attribué à un lot ou exclu avec une raison ; un fichier de code ou de configuration exclu est nommé et rend l'audit PARTIEL ; données et `.env` retenus, nommés dans le rapport |
+| Dépendances | `npm audit` tourne dans un dossier vide, sans la configuration du dépôt ni les clés de la session ; les autres manifestes sont nommés et rendent l'audit PARTIEL |
+| Règles | relecteurs, politiques et motifs de secrets viennent de la plateforme, jamais du dépôt audité ; ses exceptions ne s'appliquent qu'à la demande de l'utilisateur |
+| Rapports | l'agent et le lot attendus sont donnés par l'agent principal, pas par la réponse ; même schéma strict que les revues ; mauvais commit ou format invalide = lot non lu |
+| Notes | calculées par le script (`audit-policy.yaml#scoring`), jamais par un LLM ; un CRITICAL confirmé plafonne la lettre de la note globale (pas un CRITICAL « à vérifier », ni les points) |
+| Doublons | l'agent principal propose, le script vérifie : chaque constat a le fichier ou la catégorie d'un autre du groupe, relecteurs différents. Même ligne, même catégorie et même CWE : regroupés par le script. Le rapport donne le nombre de chaque sorte ; le constat le plus grave parle pour le groupe, dont le contenu est listé |
+| Application en service | relevés par l'agent principal seulement, après confirmation ; SQL limité à une liste de tables système et de fonctions (`aplib.readonly_sql_errors`) ; connecteur déclaré en lecture seule par l'utilisateur exigé pour chaque source ; toute preuve non vérifiable est supprimée avant la lecture |
 
 ## Quality Gate
 
@@ -155,7 +181,7 @@ Codes de sortie : PASS 0, FAIL 1, INCOMPLETE 2.
 
 | Niveau | Fichiers | Nature |
 |---|---|---|
-| Unitaires (mocks) | `test_routing.py`, `test_quality_gate.py`, `test_guard_readonly.py`, `test_static_analysis.py`, `test_schemas.py` | logique déterministe, rapports simulés |
+| Unitaires (mocks) | `test_routing.py`, `test_quality_gate.py`, `test_guard_readonly.py`, `test_repo_read.py`, `test_static_analysis.py`, `test_schemas.py` | logique déterministe, rapports simulés |
 | Génération / installation | `test_generation.py`, `test_install.py` | dépôts Git temporaires réels |
 | Pipeline CI de bout en bout | `test_pipeline.py` | vrais scripts + vrais dépôts Git + **faux exécutable `claude`** |
 | Plugin Claude Code | `test_plugin.py` | construction, chemins, plancher de politique, hook limité aux relecteurs, scripts du plugin sur un dépôt sans plateforme |
@@ -172,9 +198,15 @@ concaténation) et une migration `DROP COLUMN`.
 | Essai | Résultat |
 |---|---|
 | Hook : un relecteur tente `touch pwned.txt`, la session principale `touch main-ok.txt` | relecteur bloqué par `agent-platform guard`, fichier non créé ; session principale non affectée |
+| `/agent-platform:audit` sur une petite application fictive (17 fichiers lus, 29 défauts connus ; Claude Code 2.1.358) | les 10 relecteurs terminent ; les 29 défauts sont dans leurs rapports ; clé, `.env` et CSV jamais donnés au modèle ; consigne piégée du README signalée. Refait après corrections : même résultat pour la confidentialité, note E au lieu de D (les textes des modèles changent). Une application fictive ne mesure pas un vrai projet |
+| Relecteur lancé avec les options de la CI dans un dépôt qui a ses réglages et son `CLAUDE.md` | garde-fou actif, hook du projet non exécuté, consigne du `CLAUDE.md` non suivie |
 | `/agent-platform:review main` (1ʳᵉ exécution) | routage correct (code + sécurité + PostgreSQL), 3 sous-agents réellement exécutés, injection trouvée ; 2 rapports rejetés par le gate (champ obligatoire manquant) ⇒ correction : squelette complet + relance unique d'un relecteur au rapport invalide |
 | `/agent-platform:review main` (après correction) | 3 rapports valides, verdict **FAIL** (CRITICAL injection SQL, HIGH migration destructive), aucun fichier du dépôt modifié ; ≈ 3 min 20 s, ≈ 1,15 $ |
 
 Amélioration identifiée : la même anomalie signalée par plusieurs relecteurs
 avec des titres différents n'est pas fusionnée (empreinte = catégorie, fichier,
 ligne, titre normalisé).
+
+**Audit (1.2.0)** : les requêtes SQL ont été exécutées sur un PostgreSQL 16 local. Non
+essayés : le mode `live` sur un vrai projet (relevés simulés seulement), l'accord avant
+d'exécuter le code du projet, et une grosse application.

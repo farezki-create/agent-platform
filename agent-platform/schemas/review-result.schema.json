@@ -19,7 +19,9 @@
       "properties": {
         "base": {"type": ["string", "null"]},
         "head": {"type": ["string", "null"]},
-        "files": {"type": "array", "items": {"type": "string"}}
+        "files": {"type": "array", "items": {"type": "string"}},
+        "mode": {"type": "string", "enum": ["review", "audit"]},
+        "lot": {"type": ["string", "null"], "maxLength": 100}
       }
     },
     "skills_used": {"type": "array", "items": {"type": "string"}, "uniqueItems": true},
@@ -35,7 +37,7 @@
       "properties": {
         "id": {"type": "string", "pattern": "^[A-Z]{2,6}-[0-9]{3,}$"},
         "severity": {"type": "string", "enum": ["CRITICAL", "HIGH", "MEDIUM", "LOW", "INFO"]},
-        "category": {"type": "string", "enum": ["security", "privacy", "supply-chain", "secrets", "sql", "database", "migration", "iac", "terraform", "ai", "quality", "architecture", "testing", "performance", "observability", "documentation", "maintainability", "accessibility", "other"]},
+        "category": {"type": "string", "enum": ["security", "privacy", "supply-chain", "secrets", "sql", "database", "migration", "iac", "terraform", "ai", "quality", "architecture", "testing", "performance", "observability", "documentation", "maintainability", "accessibility", "ux", "saas", "reliability", "other"]},
         "title": {"type": "string", "minLength": 3, "maxLength": 300},
         "file": {"type": ["string", "null"], "maxLength": 1000},
         "line": {"type": ["integer", "null"], "minimum": 1},
@@ -46,6 +48,7 @@
         "confidence": {"type": "string", "enum": ["HIGH", "MEDIUM", "LOW"]},
         "finding_type": {"type": "string", "enum": ["CONFIRMED", "POTENTIAL"], "description": "CONFIRMED: reproduced or directly visible in the analysed code. POTENTIAL: hypothetical risk that needs human verification."},
         "blocking": {"type": "boolean"},
+        "effort": {"type": "string", "enum": ["S", "M", "L"], "description": "Audit only. S: under half a day, M: a few days, L: more than a week."},
         "cwe": {"type": "string", "pattern": "^CWE-[0-9]+$"},
         "owasp": {"type": "string", "maxLength": 100},
         "tool": {"type": "string", "maxLength": 100},

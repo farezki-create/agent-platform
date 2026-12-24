@@ -54,10 +54,14 @@ def detect(root: Path) -> dict:
     if has("package.json"):
         try:
             pkg = json.loads((root / "package.json").read_text(encoding="utf-8"))
-        except json.JSONDecodeError:
+        except ValueError:
             pkg = {}
-    deps = {**pkg.get("dependencies", {}), **pkg.get("devDependencies", {})}
-    scripts = pkg.get("scripts", {})
+
+    def section(name: str) -> dict:  # a malformed manifest must not stop the script
+        value = pkg.get(name) if isinstance(pkg, dict) else None
+        return value if isinstance(value, dict) else {}
+    deps = {**section("dependencies"), **section("devDependencies")}
+    scripts = section("scripts")
     commands = {}
     for role, names in SCRIPT_ROLES.items():
         name = next((n for n in names if n in scripts), None)
@@ -78,8 +82,7 @@ def detect(root: Path) -> dict:
     }
     agentic = {
         "AGENTS.md": has("AGENTS.md"), "CLAUDE.md": has("CLAUDE.md"),
-        "cursor": sorted(str(p.relative_to(root)) for p in (root / ".cursor").rglob("*") if p.is_file())[:50]
-        if has(".cursor") else [],
+        "cursor": sorted(f for f in files if f.startswith(".cursor/"))[:50],
         "skills": sorted({f.split("/")[2] for f in files
                           if f.count("/") >= 3 and f.split("/")[1] == "skills"
                           and f.split("/")[0] in (".agents", ".claude", ".cursor", ".github", ".opencode")}),
@@ -129,7 +132,7 @@ def to_markdown(s: dict) -> str:
 
 
 def main(argv=None) -> int:
-    ap = argparse.ArgumentParser(description=__doc__)
+    ap = argparse.ArgumentParser(allow_abbrev=False, description=__doc__)
     ap.add_argument("--root", type=Path, default=Path.cwd())
     ap.add_argument("--markdown", action="store_true")
     args = ap.parse_args(argv)

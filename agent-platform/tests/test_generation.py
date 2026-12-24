@@ -10,7 +10,9 @@ from helpers import SCRIPTS, SRC, aplib, git, run
 
 GEN = str(SCRIPTS / "generate-agents.py")
 SYNC = str(SCRIPTS / "sync-skills.py")
-AGENTS = ["code-reviewer", "security-reviewer", "postgresql-code-review", "terraform-iac-reviewer", "ai-llm-reviewer"]
+AGENTS = ["code-reviewer", "security-reviewer", "postgresql-code-review", "terraform-iac-reviewer", "ai-llm-reviewer",
+          "saas-product-reviewer", "privacy-reviewer", "reliability-reviewer", "performance-reviewer",
+          "frontend-ux-reviewer", "production-reviewer"]
 
 
 def snapshot(root: Path) -> dict:
@@ -60,7 +62,7 @@ class Generation(unittest.TestCase):
         self.gen()
         custom = self.root / ".cursor/agents/security-reviewer.md"
         custom.write_text(custom.read_text() + "\nlocal tweak\n")
-        mine = self.root / ".opencode/agents/my-own-agent.md"
+        mine = self.root / ".cursor/agents/my-own-agent.md"
         mine.parent.mkdir(parents=True, exist_ok=True)
         mine.write_text("---\ndescription: mine\n---\n")
         foreign = self.root / ".github/agents/code-reviewer.agent.md"
@@ -74,12 +76,26 @@ class Generation(unittest.TestCase):
         self.assertEqual(foreign.read_text(), "hand written\n")
         self.assertEqual(self.gen("--check").returncode, 1, "drift must be reported")
 
+    def test_files_of_a_harness_no_longer_supported_are_removed(self):
+        self.gen()
+        ours, edited, mine = (self.root / f".opencode/agents/{n}.md" for n in ("security-reviewer", "code-reviewer", "my-own-agent"))
+        ours.parent.mkdir(parents=True)
+        manifest = aplib.Manifest(self.root)
+        for f in (ours, edited):
+            aplib.write_managed(self.root, str(f.relative_to(self.root)), "<!-- " + aplib.GENERATED_MARKER + " -->\n", manifest, dry_run=False, force=False)
+        manifest.save(False)
+        edited.write_text(edited.read_text() + "tweak\n")
+        mine.write_text("mine\n")
+        self.gen()
+        self.assertEqual((ours.exists(), edited.exists(), mine.exists()), (False, True, True))
+        self.assertEqual(self.gen("--check").returncode, 0)
+
     def test_registry_change_propagates_to_all_harnesses(self):
         self.gen()
         reg = self.root / "agent-platform/registry/agents.yaml"
         reg.write_text(reg.read_text().replace("Tier-5 security reviewer", "Tier-5 SECURITY reviewer"))
         p = self.gen()
-        self.assertEqual(sum(ln.startswith("updated") for ln in p.stdout.splitlines()), 5 + 1, p.stdout)  # 5 harness files + catalogue
+        self.assertEqual(sum(ln.startswith("updated") for ln in p.stdout.splitlines()), 4 + 1, p.stdout)  # 4 harness files + catalogue
 
     def test_generated_review_agents_are_read_only(self):
         self.gen()
@@ -92,8 +108,6 @@ class Generation(unittest.TestCase):
             self.assertIn("Edit", fm["disallowedTools"])
             fm, _ = aplib.split_frontmatter((self.root / f".github/agents/{a}.agent.md").read_text())
             self.assertNotIn("edit", fm["tools"])
-            fm, _ = aplib.split_frontmatter((self.root / f".opencode/agents/{a}.md").read_text())
-            self.assertIn({"action": "edit", "resource": "*", "effect": "deny"}, fm["permissions"])
             data = tomllib.loads((self.root / f".codex/agents/{a}.toml").read_text())
             self.assertEqual(data["name"], a)
         self.gen(script=SYNC)
@@ -102,12 +116,11 @@ class Generation(unittest.TestCase):
 
     def test_workflow_commands_generated_for_every_harness(self):
         self.gen()
-        for cmd in ["review", "review-full", "review-security", "review-postgresql", "review-terraform", "review-ai"]:
+        for cmd in ["review", "review-full", "review-security", "review-postgresql", "review-terraform", "review-ai", "audit"]:
             fm, body = aplib.split_frontmatter((self.root / f".agents/skills/{cmd}/SKILL.md").read_text())
             self.assertEqual(fm["name"], cmd)
             self.assertTrue(fm["disable-model-invocation"])
             self.assertTrue((self.root / f".cursor/commands/{cmd}.md").exists())
-            self.assertTrue((self.root / f".opencode/commands/{cmd}.md").exists())
         full = (self.root / ".agents/skills/review-full/SKILL.md").read_text()
         self.assertIn("--full", full)
         self.gen(script=SYNC)

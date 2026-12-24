@@ -8,7 +8,7 @@
     {
       "name": "agent-platform",
       "source": "./plugin",
-      "description": "Revue de code multi-agents en lecture seule avec Quality Gate déterministe.",
+      "description": "Revue de code multi-agents en lecture seule avec Quality Gate déterministe, et audit complet d'une application.",
       "category": "code-review"
     }
   ]

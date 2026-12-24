@@ -2,86 +2,160 @@
 """Runtime guard for review agents (defence in depth, fail closed).
 
 Used as a PreToolUse hook (Claude Code sub-agents) and usable from any
-harness or script: `guard-readonly.py --check "git diff HEAD~1"`.
+harness or script: `guard-readonly.py --check "python3 .../repo-read.py files"`.
 
 Hook contract: JSON on stdin with tool_name / tool_input. Exit 0 = allow,
 exit 2 = block (the reason is written on stderr and shown to the agent).
-Rules come from agent-platform/policies/permissions-policy.yaml.
+
+A review agent has one tool: a shell that starts one script of the platform,
+nothing else. The guard does not guess what a command would read: repo-read.py
+opens the files itself and refuses what must not be read. The guard only checks
+that the line is `python3 <script of the platform> <plain words>`, where a word
+has no character that a shell would transform (or is between quotes that keep it
+as it is), so the shell passes to the script exactly what is written. Scripts and
+options: agent-platform/policies/permissions-policy.yaml (`scripts`).
 
 --only-review-agents (Claude Code plugin): the hook is registered for the
 whole session, so it only applies its rules when the event's `agent_type`
 names one of the platform's review agents (`<id>` or `agent-platform:<id>`);
-the main conversation and other agents are left alone. An event that cannot
-be read is blocked (fail closed).
+the main conversation and other agents are left alone, except that the user is
+asked again when the main agent writes that they agreed to something. An event
+that cannot be read is blocked (fail closed).
 """
 from __future__ import annotations
 
 import argparse
-import fnmatch
 import json
 import re
-import shlex
 import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import aplib  # noqa: E402
 
-WRITE_TOOLS = {"Write", "Edit", "MultiEdit", "NotebookEdit", "edit", "write", "patch",
-               "apply_patch", "create_file", "str_replace_editor"}
 SHELL_TOOLS = {"Bash", "bash", "shell", "execute", "run_terminal_cmd"}
-# Harmless redirections stripped before analysis.
-SAFE_REDIRECTS = re.compile(r"\s+2>\s*/dev/null|\s+2>&1")
-FORBIDDEN_SYNTAX = [";", "&&", "||", ">", "<", "`", "$(", "${", "\n", "&"]
+WRITE_TOOLS = {"Write", "Edit", "MultiEdit", "write", "edit"}
 PLUGIN_NAME = "agent-platform"
-# `python3 "<platform>/scripts/x.py"` (plugin install, absolute path) is
-# normalised to `python3 agent-platform/scripts/x.py` before matching.
-_OWN_SCRIPT = re.compile(r"""(["']?)""" + re.escape(str(aplib.SCRIPTS_DIR)) + r"""/([\w.-]+\.py)\1""")
+# Any other parameter is refused: it may send the call to another machine, that this guard does not see.
+SHELL_PARAMETERS = {"command", "description", "timeout", "run_in_background"}
+READER = "repo-read.py"
+
+# The words of a command. ASCII only outside quotes; no ~ at the start of a word nor after = or :
+_PLAIN = r"(?:[A-Za-z0-9_./:@,+%-]|(?<=[\w^~])~|(?<=\w)=)+"
+_QUOTED = r"'[^'\x00-\x1f\x7f]*'|\"[^\"$`\\!\x00-\x1f\x7f]*\""
+_WORD = re.compile(rf"(?P<plain>{_PLAIN})?(?P<quoted>{_QUOTED})?(?= |\Z)", re.A)
+# never `-` first: python3 would read the word as an option, whatever path it seems to be
+_PROGRAM = re.compile(r"python3 +(?:\"(?!-)(?P<quoted>[^\"$`\\!\x00-\x1f\x7f]+)\"|(?!-)(?P<plain>[A-Za-z0-9_./+-]+))(?= |\Z)", re.A)
+
+
+class Refused(Exception):
+    """The command is not one a reviewer may run; the message says why."""
 
 
 def load_profile(root: Path, name: str) -> dict:
-    pol = aplib.load_yaml(aplib.platform_paths(root)["permissions_policy"])
-    prof = dict(pol["profiles"][name])
-    if "inherits" in prof:
-        base = dict(pol["profiles"][prof["inherits"]])
-        base.update({k: v for k, v in prof.items() if k != "inherits"})
-        prof = base
-    return prof
+    return aplib.permission_profile(aplib.load_yaml(aplib.platform_paths(root)["permissions_policy"]), name)
 
 
-def check_command(command: str, profile: dict) -> tuple[bool, str]:
-    cmd = SAFE_REDIRECTS.sub("", command.strip())
-    cmd = _OWN_SCRIPT.sub(r"agent-platform/scripts/\2", cmd)
-    for token in FORBIDDEN_SYNTAX:
-        if token in cmd:
-            return False, f"forbidden shell syntax {token!r} (chaining, redirection or substitution)"
-    for segment in (s.strip() for s in cmd.split("|")):
-        if not segment:
-            return False, "empty pipeline segment"
-        for pat in profile.get("shell_deny", []):
-            if fnmatch.fnmatchcase(segment, pat):
-                return False, f"command denied by policy ({pat})"
-        try:
-            words = shlex.split(segment)
-        except ValueError:
-            return False, "unparsable command"
-        if words and words[0] == "find" and any(w in profile.get("find_forbidden_args", []) for w in words):
-            return False, "find with an action argument is not allowed"
-        if not any(fnmatch.fnmatchcase(segment, pat) for pat in profile.get("shell_allow", [])):
-            return False, f"command not in the read-only allow list: {segment[:80]}"
+def split(command: str, cwd: Path) -> tuple[str, list[str]]:
+    """(name of the script of the platform, its arguments)."""
+    command = command.strip(" \n")
+    m = _PROGRAM.match(command)
+    if not m:
+        raise Refused(f"review agents only run: python3 <platform>/scripts/{READER} <action> (one command, nothing before it)")
+    path = cwd / (m.group("quoted") or m.group("plain"))
+    real = path.resolve()
+    if ".." in path.parts or not path.is_file() or path.name != real.name or real.parent != aplib.SCRIPTS_DIR:
+        raise Refused(f"{path.name!r} is not a script of this platform ({aplib.SCRIPTS_DIR}). With the plugin, "
+                      f"the main agent starts {PLUGIN_NAME}:<reviewer>, not the reviewer of the same name of the repository")
+    words, at = [], m.end()
+    while at < len(command):
+        if command[at] == " ":
+            at += 1
+            continue
+        w = _WORD.match(command, at)
+        if not w or w.end() == at:
+            raise Refused(f"character {command[at]!r} or what follows it: put this word between single quotes; "
+                          "one command only, without |, ;, > nor $")
+        words.append((w.group("plain") or "") + (w.group("quoted") or "  ")[1:-1])
+        at = w.end()
+    return path.name, words
+
+
+def check_command(command: str, profile: dict, cwd: Path | None = None) -> tuple[bool, str]:
+    try:
+        name, words = split(command, (cwd or Path.cwd()).resolve())
+        scripts = profile.get("scripts") or {}
+        if name not in scripts:
+            raise Refused(f"{name} is not open to this profile")
+        if name != READER:  # the reader checks its own arguments; the others take the listed options only
+            check_options(name, words, str(scripts[name] or "").split(), (cwd or Path.cwd()).resolve())
+    except Refused as why:
+        return False, str(why)
     return True, "allowed"
+
+
+def check_options(name: str, words: list[str], known: list[str], cwd: Path) -> None:
+    at = 0
+    while at < len(words):
+        option, eq, value = words[at].partition("=")
+        at += 1
+        if option + "=" in known:
+            if not eq:
+                value = words[at] if at < len(words) else ""
+                at += 1
+            if not value or value.startswith("-"):
+                raise Refused(f"{name}: {option} needs a value")
+            if option in ("--reports", "--impact"):
+                top = aplib.git(cwd, "rev-parse", "--show-toplevel", check=False).strip()
+                folder = Path(top or cwd).resolve() / ".agent-reports"
+                if not (cwd / value).resolve().is_relative_to(folder):
+                    raise Refused(f"{name}: {option} must be in .agent-reports")
+        elif eq or option not in known:
+            raise Refused(f"{name}: {option[:40]!r} is not in the closed list ({' '.join(known) or 'no option'})")
 
 
 def decide(event: dict, profile: dict) -> tuple[bool, str]:
-    tool = event.get("tool_name", "")
+    """`agent_type` of the event: a reviewer of the plugin only starts those of the plugin, since the repository
+    under review may define one of the same name."""
+    tool = str(event.get("tool_name", ""))
     tool_input = event.get("tool_input") or {}
-    if tool in WRITE_TOOLS:
-        return False, f"tool {tool} is forbidden for review agents (read-only)"
     if tool in SHELL_TOOLS:
-        return check_command(str(tool_input.get("command", "")), profile)
-    if tool in {"WebFetch", "WebSearch", "webfetch", "websearch"} and profile.get("network") == "deny":
-        return False, "network access is forbidden for review agents"
-    return True, "allowed"
+        if bad := next((k for k, v in tool_input.items() if k not in SHELL_PARAMETERS and v not in (None, "", False)), None):
+            return False, f"parameter {str(bad)[:40]!r} of {tool} is not in the closed list"
+        return check_command(str(tool_input.get("command", "")), profile, Path(event.get("cwd") or Path.cwd()))
+    if tool in ("Agent", "Task") and profile.get("delegate"):
+        kind, mine = tool_input.get("subagent_type"), str(event.get("agent_type") or "").startswith(f"{PLUGIN_NAME}:")
+        if kind in review_agent_ids() and (not mine or kind.startswith(f"{PLUGIN_NAME}:")):
+            return True, "allowed"
+        return False, "only the review agents of this platform can be started (subagent_type)"
+    if tool in profile.get("other_tools", []):
+        return True, "allowed"
+    return False, f"tool {tool[:60]!r} is not given to review agents: they read with {READER} (read, search, files, diff, show, log)"
+
+
+# Options and fields that say that the user agreed. The main agent writes them: the coding tool asks the user again.
+# A help against a mistake, not a barrier: a shell has other ways to write a word (variables, scripts).
+_AGREEMENTS = re.compile(r"--(?:trusted-by-user|include-data|include-flagged|trust-config|repository-exceptions|allow-private|registry|pass-env)\b"
+                         r"|confirmed_by_user|logs_accepted|live/target\.json")
+
+
+def agreement_question(event: dict) -> str | None:
+    """Answer of the hook that makes Claude Code ask the user (main agent, plugin only)."""
+    tool, given = event.get("tool_name"), event.get("tool_input")
+    if not isinstance(given, dict):
+        return None
+    if tool in SHELL_TOOLS:
+        text = re.sub(r"['\"]|\\\n?", "", str(given.get("command") or ""))  # as the shell joins the words
+    elif tool in WRITE_TOOLS and re.search(r"(?i)audit[\\/]live[\\/]target\.json$", str(given.get("file_path") or "")):
+        text = "live/target.json"  # any change: sources, targets, read_only, logs_accepted
+    else:
+        return None
+    found = sorted(set(_AGREEMENTS.findall(text)))
+    if not found:
+        return None
+    return json.dumps({"hookSpecificOutput": {
+        "hookEventName": "PreToolUse", "permissionDecision": "ask",
+        "permissionDecisionReason": f"agent-platform: {', '.join(found)} says that you agreed. Read what is written, and confirm only if you did."}})
 
 
 def review_agent_ids() -> set[str]:
@@ -118,6 +192,8 @@ def main(argv=None) -> int:
         if args.only_review_agents:
             agent_type = str(event.get("agent_type") or "")
             if agent_type not in review_agent_ids():
+                if question := agreement_question(event):
+                    print(question)
                 return 0
             name = profile_for(agent_type)
         profile = load_profile(args.root, name)

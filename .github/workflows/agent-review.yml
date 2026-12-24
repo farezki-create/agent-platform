@@ -67,7 +67,7 @@ jobs:
 
       - name: Optional analysis tools
         if: vars.AGENT_REVIEW_INSTALL_TOOLS == 'true'
-        run: pip install "semgrep==1.99.0" "sqlfluff==3.3.0" "checkov==3.2.350"
+        run: pip install "semgrep==1.99.0"  # SQLFluff, TFLint, Checkov: only with --trust-config, never on a pull request
 
       - name: Select runner
         id: runner

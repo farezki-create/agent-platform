@@ -39,7 +39,7 @@ def platform_files(src: Path) -> list[str]:
     files: list[str] = []
     for p in sorted((src / "agent-platform").rglob("*")):
         rel = p.relative_to(src).as_posix()
-        if p.is_file() and "__pycache__" not in rel and not rel.endswith(".pyc") \
+        if p.is_file() and not re.search(r"(^|/)(__pycache__|\.\w+_cache)/", rel) and not rel.endswith(".pyc") \
                 and rel != aplib.MANIFEST_REL:
             files.append(rel)
     reg = aplib.load_yaml(src / "agent-platform/registry/skills.yaml")
@@ -142,6 +142,9 @@ def main(argv=None) -> int:
         manifest = aplib.Manifest(target)
         for rel, content in sorted(gen.build_outputs(SRC, gen.HARNESSES).items()):
             actions.append((rel, aplib.write_managed(target, rel, content, manifest, dry_run=True)))
+        for prefix in gen.GENERATED_PREFIXES:
+            actions += aplib.remove_stale(target, set(gen.build_outputs(SRC, gen.HARNESSES)), prefix, manifest, dry_run=True,
+                                          release=prefix in gen.NO_LONGER_SUPPORTED)
         aplib.print_actions(actions, True)
         print("\nDry-run only. Re-run with --apply to install. Skill mirrors (.claude/skills) "
               "are created at apply time by sync-skills.py.")

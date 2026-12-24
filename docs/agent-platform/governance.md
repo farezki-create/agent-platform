@@ -4,11 +4,93 @@
 
 | Rôle | Peut | Ne peut pas |
 |---|---|---|
-| Agents de revue (Tier 4 et 5) | lire, rechercher, lancer des commandes d'analyse en lecture seule, produire un rapport JSON | écrire, corriger, committer, pousser, déployer, accéder au réseau ou à la production, désactiver un contrôle |
-| Agent principal (`/review`) | orchestrer, enregistrer les rapports **tels quels**, lancer les scripts déterministes | modifier le code analysé, éditer un rapport, changer un verdict |
+| Agents de revue (Tier 4 et 5) | lire et rechercher avec `repo-read.py`, produire un rapport JSON | écrire, corriger, committer, pousser, déployer, accéder au réseau ou à la production, désactiver un contrôle |
+| Agent principal (`/review`) | orchestrer, enregistrer les rapports **sans les modifier** (seul le script y masque des valeurs, voir plus bas), lancer les scripts déterministes | modifier le code analysé, éditer un rapport, changer un verdict |
 | Agents de développement | implémenter des corrections (hors workflow de revue) | approuver leurs propres exceptions |
-| Scripts déterministes | router, valider, décider du verdict | — (pas de LLM, pas de réseau) |
+| Scripts déterministes | router, valider, décider du verdict | — (pas de LLM ; pas de réseau, sauf `run-static-analysis.py` si Semgrep ou Trivy est installé (règles et base de vulnérabilités), `run-deps-audit.py` (`npm audit` envoie les noms et versions des paquets au registre npm) et `live-evidence.py --probe`, lancés par l'agent principal seulement) |
 | Humains | approuver les exceptions, modifier les politiques, configurer secrets et protections de branche | — |
+
+**Exception unique, `/audit live`** : après confirmation de la cible par
+l'utilisateur, l'agent principal (jamais un agent de revue) lit l'application en
+service avec les seules opérations de `policies/audit-policy.yaml#live`. Aucune
+écriture, aucune requête sur les tables métier, aucun secret demandé. Risques qui
+restent : un journal accepté par l'utilisateur peut contenir des données de
+personnes, que le modèle lit avant le nettoyage ; les résultats des connecteurs
+sont recopiés par un modèle. La cible, la lecture seule et l'accord sur les
+journaux sont écrits par ce même agent d'après la réponse de l'utilisateur : le
+script ne peut pas vérifier cette réponse ; le vrai garde-fou est un connecteur
+réglé en lecture seule. Cette politique vient
+toujours de la plateforme : un dépôt audité ne peut pas la remplacer.
+Les preuves restent dans `.agent-reports/audit/live` jusqu'à l'audit suivant ou à
+`live-evidence.py --purge`, que la commande propose à la fin : ne les gardez pas
+plus longtemps que nécessaire. Votre outil peut garder de son côté une copie **brute** des
+réponses des connecteurs (historique de la conversation, sous `~/.claude/projects` pour
+Claude Code) : ni le nettoyage ni `--purge` n'y touchent, supprimez-la vous-même. Sous
+Claude Code, le garde-fou refuse aux relecteurs les sorties enregistrées par l'outil. Le script ne sait pas quel fournisseur de modèle les
+lit ni dans quel pays : c'est à vous de le vérifier avant de lancer `live`.
+
+**Vos accords** : `--trusted-by-user`, `--include-data`, `--include-flagged`,
+`--trust-config`, `--repository-exceptions`, `--allow-private`, `--registry`, `--pass-env` (donne
+une variable de votre session au code du dépôt audité) et le fichier
+`live/target.json` sont écrits par l'agent principal d'après votre réponse ; les scripts ne
+peuvent pas la vérifier. Avec le plugin Claude Code, un contrôle demande en plus votre
+confirmation dans ces cas. Ailleurs, gardez les demandes d'autorisation actives.
+
+**Outils des relecteurs** : un seul, `repo-read.py` (lire, chercher, lister, comparer,
+historique). Il ouvre lui-même les fichiers, donc rien n'est à deviner :
+
+- il lit ce que Git connaît, `.agent-reports` et les documents de la plateforme ; ni les
+  fichiers ignorés, ni les liens symboliques, ni ce qui est hors du dépôt ;
+- il nomme les `.env`, clés, fichiers d'identifiants et fichiers de données (CSV, exports,
+  notebooks, `seed.sql`, `.tfvars`, gros JSON…) sans les ouvrir, dans tous les commits. Les données ne sont lues
+  que dans un audit où vous l'avez accepté. Une revue de diff ne les lit pas : le rapport du Quality
+  Gate nomme ceux qui ont changé, et c'est à vous de les relire, même si le verdict est PASS ;
+- pendant un audit, il lit seulement les fichiers que la cartographie a contrôlés, tels qu'ils étaient alors, et pas
+  leurs autres versions : personne n'y a cherché de secret. Si le dépôt a changé de commit
+  depuis, il ne lit plus rien. Les preuves de `live` attendent leur nettoyage. Cela dure
+  jusqu'au rapport de l'audit, ou jusqu'à `map-app.py --close` s'il a été interrompu ;
+- il remplace par `<masked>` les valeurs qui ressemblent à un secret, avant la recherche.
+
+`guard-readonly.py` (Claude Code) refuse aux relecteurs tout autre outil et toute commande
+qui n'est pas `python3 <plateforme>/scripts/<script permis>` suivie de mots simples ou
+entre apostrophes. Scripts et options : `scripts` dans `permissions-policy.yaml`.
+
+Limites : seules des formes connues de secret sont masquées ; une donnée réelle dans un
+fichier au nom ordinaire est lue. Les relecteurs ne lisent pas les fichiers binaires ni ceux de
+plus de 5 Mo. Hors Claude Code, rien n'empêche techniquement un relecteur d'utiliser un
+autre outil de lecture : c'est une consigne. Les scripts sont ceux du dépôt analysé quand la plateforme y
+est installée : une branche qui les modifie se relit avec le plugin (`/agent-platform:review`). Quand le
+plugin est actif, il refuse les relecteurs du dépôt (`security-reviewer`) et leurs scripts : seuls les siens
+(`agent-platform:security-reviewer`) travaillent.
+
+Le garde-fou reconnaît un relecteur à son type d'agent. Un agent général à qui l'on donne les
+instructions d'un relecteur garde tous ses outils : les commandes l'interdisent, mais rien ne le
+vérifie et le rapport ne peut pas le montrer.
+
+En CI, les instructions des relecteurs viennent de la base et non de la branche relue ; ils ont la consigne d'y
+lire aussi leurs skills. Un relecteur que la branche ajoute n'est pas dans la base : ses instructions viennent alors
+de la branche, et seul le journal de la CI le dit. Claude Code est lancé sans les réglages, le `CLAUDE.md` ni les serveurs MCP du projet ;
+une version qui n'a pas ces options n'est pas lancée. Avec Codex, rien de tel : il peut charger l'`AGENTS.md` de
+la branche. Les scripts viennent toujours de la branche : protégez `agent-platform/`, `.claude/`, `.agents/`,
+`AGENTS.md` et `.github/workflows/` par CODEOWNERS. CODEOWNERS bloque la fusion, pas l'exécution : une personne qui
+peut pousser une branche dans le dépôt peut changer un script et lire la clé du modèle. Pour l'éviter, mettez la clé
+dans un environnement GitHub avec approbation.
+
+Les analyseurs (Semgrep, Trivy, Squawk…) chargent la configuration du dépôt analysé ou
+vont sur le réseau : l'agent principal les lance avec `run-static-analysis.py`, sans les
+jetons de la session, et les relecteurs lisent son rapport. SQLFluff, TFLint et Checkov,
+dont la configuration peut désigner du code à exécuter, ne tournent qu'avec
+`--trust-config`, si vous faites confiance à la branche : ni la CI ni `/review` ne les
+lancent. Cette option fait aussi appliquer par Gitleaks et Trivy les exceptions du dépôt.
+
+Les rapports des relecteurs, titres compris, sont enregistrés sans les valeurs qui ressemblent à un secret ou à
+une donnée personnelle, y compris en CI, où les journaux des relecteurs sont nettoyés aussi ; seules des formes connues le sont. Ils peuvent encore citer un extrait des preuves, que `--purge` ne retire pas.
+
+Avec Codex, Cursor ou Copilot, les sous-agents peuvent hériter des
+connecteurs de la session : débranchez ceux de production après la collecte de
+`/audit live`, avant de lancer les relecteurs.
+Dans les outils sans ce contrôle à l'exécution, seules les règles natives générées
+s'appliquent.
 
 ## Matrice de routage
 
@@ -20,7 +102,7 @@ Source : `agent-platform/policies/review-policy.yaml`, appliquée par
 | `code-reviewer` | **toujours** |
 | `security-reviewer` | **toujours** |
 | `postgresql-code-review` | `.sql`, `.prisma`… ; `**/migrations/**`, `supabase/**`, dossiers ORM (`models`, `entities`, `repositories`, `prisma`, `drizzle`, `alembic`…), `integrations/supabase/types.ts` ; contenu ajouté/supprimé contenant du SQL, des appels `.from()` / `.rpc()` Supabase, Prisma, `$queryRaw`, `pool.query`… ; imports `@supabase/supabase-js`, `pg`, `prisma`, `drizzle-orm`, `knex`, `sqlalchemy`… ; ajout de ces dépendances |
-| `terraform-iac-reviewer` | `.tf`, `.tfvars`, `.hcl`, `.bicep` ; Dockerfile, compose, k8s, Helm, CloudFormation, CDK, Pulumi, Ansible, Rego ; `scalingo.json`, `Procfile`, `fly.toml`, `vercel.json`, `netlify.toml`, `supabase/config.toml` ; contenu HCL ; imports Pulumi / CDK |
+| `terraform-iac-reviewer` | `.tf`, `.tfvars` (nommé, pas lu), `.hcl`, `.bicep` ; Dockerfile, compose, k8s, Helm, CloudFormation, CDK, Pulumi, Ansible, Rego ; `scalingo.json`, `Procfile`, `fly.toml`, `vercel.json`, `netlify.toml`, `supabase/config.toml` ; contenu HCL ; imports Pulumi / CDK |
 | `ai-llm-reviewer` | dossiers et fichiers `prompts`, `llm`, `rag`, `*prompt*`, `*embedding*`, `*chatbot*`, `*ollama*`, `*openai*`, `*mistral*`, `*-ai-*` ; contenu modifié contenant un appel HTTP à un fournisseur (OpenAI, Anthropic, Mistral, DeepSeek, Gemini, Groq, Scaleway, Hugging Face…), une route `/v1/chat/completions` ou `/v1/embeddings`, Ollama, un message `role: "system"`, un nom de modèle (`gpt-4o`, `mistral-*`, `deepseek-*`, `llama3`…), une clé `*_API_KEY` d'IA, `max_tokens` / `tool_choice` ; imports `openai`, `@anthropic-ai/sdk`, `ai`, `@ai-sdk/*`, `langchain`, `ollama`, `transformers`… ; ajout de ces dépendances |
 
 Règles :
@@ -40,10 +122,9 @@ Source : `agent-platform/policies/permissions-policy.yaml`.
 | Harnais | Lecture seule imposée par | Shell | Délégation |
 |---|---|---|---|
 | Cursor | `readonly: true` (sous-agent) | restreint par le mode lecture seule de Cursor | `code-reviewer` uniquement |
-| Claude Code | `tools: Read, Grep, Glob, Bash` + `disallowedTools` + hook `PreToolUse` → `guard-readonly.py` (liste blanche, refus de `; && | > $(`…) | liste blanche | `Agent` donné à `code-reviewer` seulement |
+| Claude Code | `tools: Bash` + `disallowedTools` + hook `PreToolUse` → `guard-readonly.py` (scripts de lecture seulement) | liste blanche | `Agent` donné à `code-reviewer` seulement |
 | Codex | `--sandbox read-only` (CLI / config) ; instructions | sandbox | instructions |
-| GitHub Copilot | `tools: [read, search, execute]` (+ `agent`) | `execute` **n'est pas** en lecture seule : protection par instructions | `agent` pour `code-reviewer` |
-| OpenCode | `permissions` : refus global puis autorisations, `edit`/`webfetch`/`websearch` refusés, shell en liste blanche | liste blanche | `subagent` limité aux Tier 5 |
+| GitHub Copilot | `tools: [execute]` (+ `agent`) | `execute` **n'est pas** en lecture seule : protection par instructions | `agent` pour `code-reviewer` |
 | CI (`run-review.py`) | `--permission-mode dontAsk` + `--allowedTools` + `--disallowedTools` / `--sandbox read-only` | liste blanche | aucune (processus isolés) |
 
 `.claude/settings.json` ajoute des garde-fous globaux : refus de
@@ -116,8 +197,11 @@ approbateur ou sans raison est ignorée. Une exception ne lève pas un INCOMPLET
 Recommandé (`.github/CODEOWNERS`, non créé automatiquement) :
 
 ```
+/agent-platform/            @equipe-plateforme
 /agent-platform/policies/   @equipe-securite
-/agent-platform/registry/   @equipe-plateforme
+/.claude/                   @equipe-plateforme
+/.agents/                   @equipe-plateforme
+/AGENTS.md                  @equipe-plateforme
 /.github/workflows/         @equipe-plateforme
 ```
 

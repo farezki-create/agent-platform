@@ -44,7 +44,7 @@ Revue Terraform et Infrastructure as Code (HCL, Dockerfile, compose, Kubernetes/
 11. Observabilité : logs, métriques et alertes provisionnés avec la ressource.
 12. Coûts : tailles d'instances, autoscaling sans plafond, GPU, stockage sans cycle de vie → risque de coût signalé.
 13. Conformité : exigences internes (hébergement HDS des données de santé, région UE), tags obligatoires.
-14. Outils si installés : `terraform fmt -check`, `terraform validate` (répertoire temporaire, `-backend=false`), `tflint`, `checkov`, `trivy config`, `conftest test`.
+14. Outils : lire les résultats de TFLint, Checkov et Trivy dans `static-analysis.json`, sans les relancer (ils chargent la configuration du dépôt analysé).
 
 ## Checklist
 
@@ -63,8 +63,8 @@ Revue Terraform et Infrastructure as Code (HCL, Dockerfile, compose, Kubernetes/
 
 ## Outils autorisés
 
-- terraform fmt/validate (lecture), TFLint, Checkov, Trivy config, OPA/Conftest si installés.
-- Read, Grep, Glob, git en lecture.
+- Résultats de Trivy, et de TFLint et Checkov si l'utilisateur a choisi `--trust-config`, dans `static-analysis.json` (lancés par l'agent principal, jamais par le relecteur).
+- `repo-read.py` (lecture, recherche, différences, historique), seul outil de lecture des relecteurs.
 
 ## Contraintes
 

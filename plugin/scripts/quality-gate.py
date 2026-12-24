@@ -42,10 +42,8 @@ def fingerprint(f: dict) -> str:
 
 
 def sha_match(a: str, b: str) -> bool:
-    """Same commit: the shorter SHA (>= 7 chars) is a prefix of the longer."""
-    a, b = a.lower(), b.lower()
-    short, long_ = sorted((a, b), key=len)
-    return len(short) >= 7 and long_.startswith(short)
+    """Same commit, by its full name: a short one can be chosen to fit another commit."""
+    return a.lower() == b.lower()
 
 
 def _load_exceptions(path: Path, today: dt.date) -> tuple[dict[str, dict], list[str]]:
@@ -268,9 +266,13 @@ def to_markdown(res: dict, exception_notes: list[str]) -> str:
              f"- Revues requises : {', '.join(f'`{a}`' for a in res['required_agents'])}",
              f"- Anomalies (hors exceptions) : " + ", ".join(f"{k} {v}" for k, v in res["counts"].items()),
              ""]
+    if unread := res.get("unread_files"):
+        names = ", ".join(aplib.md_code(f) for f in unread[:20])
+        lines += [f"> **À relire par une personne : {len(unread)} fichier(s) modifié(s) que les relecteurs n'ouvrent pas** (données, secrets possibles, binaires ou trop gros) : "
+                  + names + (f" et {len(unread) - 20} autres" if len(unread) > 20 else "") + ". Le verdict ne porte pas sur leur contenu.", ""]
     if res["reasons"]:
         lines += ["## Raisons du verdict", ""]
-        lines += [f"- **{r['verdict']}** `{r['code']}` — {r['message']}" for r in res["reasons"]]
+        lines += [f"- **{r['verdict']}** `{r['code']}` — {aplib.md_text(r['message'])}" for r in res["reasons"]]
         lines.append("")
     lines += ["## Revues", "", "| Agent | Requis | État | Statut déclaré | Statut retenu |",
               "|---|---|---|---|---|"]
@@ -285,18 +287,17 @@ def to_markdown(res: dict, exception_notes: list[str]) -> str:
         for f in res["findings"]:
             loc = f"{f['file']}:{f['line']}" if f["file"] else "—"
             block = "exception" if f["excepted"] else ("oui" if f["blocking"] else "non")
-            title = f["title"].replace("|", "\\|")
             lines.append(f"| {f['severity']} | {f.get('finding_type', '')} | {block} | {f['category']} | "
-                         f"`{loc}` | {title} | {', '.join(f['sources'])} |")
+                         f"{aplib.md_code(loc)} | {aplib.md_text(f['title'])} | {', '.join(f['sources'])} |")
         lines.append("")
     if exception_notes:
-        lines += ["## Exceptions ignorées", ""] + [f"- {n}" for n in exception_notes] + [""]
+        lines += ["## Exceptions ignorées", ""] + [f"- {aplib.md_text(n)}" for n in exception_notes] + [""]
     lines.append("_Verdict calculé par `agent-platform/scripts/quality-gate.py` (déterministe, sans LLM)._")
     return "\n".join(lines) + "\n"
 
 
 def main(argv: list[str] | None = None) -> int:
-    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap = argparse.ArgumentParser(allow_abbrev=False, description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--root", type=Path, default=None)
     ap.add_argument("--reports", type=Path, required=True, help="directory of <agent>.json reports")
     ap.add_argument("--commit", required=True, help="SHA of the analysed commit")
@@ -324,16 +325,18 @@ def main(argv: list[str] | None = None) -> int:
     if args.impact and not args.impact.exists():
         print(f"impact file not found: {args.impact}", file=sys.stderr)
     extra: list[str] = []
+    recomputed: dict = {}
     if args.base:
         recomputed = _recompute_impact(root, args.base, args.head or args.commit, args.full)
         extra = recomputed["required_agents"]
         if impact is None:
             impact = recomputed
     elif args.full:
-        agents = aplib.load_yaml(paths["agents_registry"])["agents"]
-        extra = [a["id"] for a in agents]
+        registry = aplib.load_yaml(paths["agents_registry"])
+        extra = [a["id"] for a in aplib.agents_for(registry, "review")]
 
     res = evaluate(args.reports, args.commit, policy, schema, impact, exceptions, exc_notes, extra)
+    res["unread_files"] = sorted({f for i in (impact or {}, recomputed) for f in i.get("unread_files", [])})
     res["inputs_sha256"] = inputs_digest(args.reports, [args.impact, paths["review_policy"], paths["exceptions"]])
     gate_schema = aplib.load_json(paths["gate_schema"])
     errs = aplib.validate(res, gate_schema)
@@ -341,11 +344,10 @@ def main(argv: list[str] | None = None) -> int:
         print("internal error, gate output invalid: " + "; ".join(errs), file=sys.stderr)
         return 3
     out = args.out or (args.reports / "quality-gate.json")
-    out.parent.mkdir(parents=True, exist_ok=True)
-    out.write_text(aplib.dump_json(res), encoding="utf-8")
+    aplib.write_output(out, aplib.dump_json(res), root)
     md = to_markdown(res, exc_notes)
     if args.markdown:
-        args.markdown.write_text(md, encoding="utf-8")
+        aplib.write_output(args.markdown, md, root)
     sys.stdout.write(md)
     return int(policy["quality_gate"].get("exit_codes", {}).get(res["verdict"], 1))
 

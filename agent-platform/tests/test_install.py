@@ -3,7 +3,7 @@ business code, idempotent."""
 import json
 import unittest
 
-from helpers import SCRIPTS, TempRepo, run
+from helpers import SCRIPTS, TempRepo, aplib, run
 
 INSTALL = str(SCRIPTS / "install.py")
 
@@ -27,10 +27,16 @@ class Install(unittest.TestCase):
                 for p in self.repo.path.rglob("*") if p.is_file() and "/.git/" not in p.as_posix()}
 
     def test_dry_run_is_default_and_writes_nothing(self):
+        old = self.repo.path / ".opencode/agents/security-reviewer.md"
+        manifest = aplib.Manifest(self.repo.path)
+        old.parent.mkdir(parents=True)
+        aplib.write_managed(self.repo.path, ".opencode/agents/security-reviewer.md", "old\n", manifest)
+        manifest.save(False)
         before = self.files()
         p = run(["python3", INSTALL, "--target", str(self.repo.path)])
         self.assertEqual(p.returncode, 0, p.stderr)
         self.assertIn("Dry-run only", p.stdout)
+        self.assertRegex(p.stdout, r"removed +\.opencode/agents/security-reviewer\.md")
         self.assertEqual(before, self.files())
 
     def test_apply_preserves_existing_and_is_idempotent(self):

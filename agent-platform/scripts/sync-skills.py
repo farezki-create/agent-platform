@@ -3,7 +3,7 @@
 discover that directory natively.
 
 Discovery of .agents/skills (see docs/agent-platform/harness-compatibility.md):
-  Cursor, Codex, GitHub Copilot, OpenCode -> native, nothing to copy.
+  Cursor, Codex, GitHub Copilot -> native, nothing to copy.
   Claude Code                             -> .claude/skills only: mirrored here.
 
 Copies (no symlinks: portable on Windows and in CI checkouts). Idempotent;

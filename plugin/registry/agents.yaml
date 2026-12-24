@@ -3,7 +3,7 @@
 version: 1
 # Plugin version (plugin/.claude-plugin/plugin.json). Bump it on every change:
 # Claude Code keeps users on a version until it changes.
-platform_version: "1.1.0"
+platform_version: "1.2.0"
 
 # Abstract model profiles, mapped to each harness's native setting.
 # `inherit` / omitted means: use the model selected by the user.
@@ -13,16 +13,19 @@ model_profiles:
     claude: opus
     codex: {model_reasoning_effort: high}
     copilot: null
-    opencode: null
   standard:
     cursor: inherit
     claude: sonnet
     codex: {model_reasoning_effort: medium}
     copilot: null
-    opencode: null
 
+# `modes` (optional, default [review]) says where an agent is used:
+#   review : reviews of a diff (/review*, CI, Quality Gate);
+#   audit  : audit of the whole application (/audit).
+# An audit-only agent is never required by a review nor by the Quality Gate.
 agents:
   - id: code-reviewer
+    modes: [review, audit]
     tier: 4
     role: orchestrator
     permission_profile: orchestrator
@@ -40,6 +43,7 @@ agents:
     instructions: agents/code-reviewer.md
 
   - id: security-reviewer
+    modes: [review, audit]
     tier: 5
     role: specialist
     permission_profile: reviewer
@@ -56,6 +60,7 @@ agents:
     instructions: agents/security-reviewer.md
 
   - id: postgresql-code-review
+    modes: [review, audit]
     tier: 5
     role: specialist
     permission_profile: reviewer
@@ -72,6 +77,7 @@ agents:
     instructions: agents/postgresql-code-review.md
 
   - id: terraform-iac-reviewer
+    modes: [review, audit]
     tier: 5
     role: specialist
     permission_profile: reviewer
@@ -88,6 +94,7 @@ agents:
     instructions: agents/terraform-iac-reviewer.md
 
   - id: ai-llm-reviewer
+    modes: [review, audit]
     tier: 5
     role: specialist
     permission_profile: reviewer
@@ -106,9 +113,114 @@ agents:
     skills: [ai-llm-review, secure-coding, observability]
     instructions: agents/ai-llm-reviewer.md
 
+  - id: saas-product-reviewer
+    modes: [audit]
+    tier: 5
+    role: specialist
+    permission_profile: reviewer
+    model_profile: reasoning-high
+    finding_prefix: SAAS
+    description: >-
+      Tier-5 SaaS product reviewer, used by the application audit (/audit).
+      Reviews what makes a multi-customer application safe to sell: tenant
+      isolation in every query and policy, roles and permissions enforced on
+      the server, sign-up / invitation / offboarding flows, subscriptions and
+      payments (webhook signature, idempotence, plan limits enforced on the
+      server), quotas, admin and support access, account deletion and data
+      export. Read-only; returns a JSON report.
+    skills: [saas-readiness-review, secure-coding, postgresql-code-review]
+    instructions: agents/saas-product-reviewer.md
+
+  - id: privacy-reviewer
+    modes: [audit]
+    tier: 5
+    role: specialist
+    permission_profile: reviewer
+    model_profile: reasoning-high
+    finding_prefix: PRIV
+    description: >-
+      Tier-5 personal data reviewer, used by the application audit (/audit).
+      Maps the personal and sensitive data the application collects, where it
+      is stored, to which third parties it is sent and in which country,
+      what ends up in logs and analytics, consent and cookies, retention,
+      deletion and export, encryption, health data (HDS). Technical findings
+      only, never a legal conclusion. Read-only; returns a JSON report.
+    skills: [privacy-review, secure-coding, observability]
+    instructions: agents/privacy-reviewer.md
+
+  - id: reliability-reviewer
+    modes: [audit]
+    tier: 5
+    role: specialist
+    permission_profile: reviewer
+    model_profile: reasoning-high
+    finding_prefix: REL
+    description: >-
+      Tier-5 reliability reviewer, used by the application audit (/audit).
+      Reviews what the tests really protect (critical journeys without tests,
+      tests that assert nothing), error handling (swallowed errors, missing
+      timeouts and retries, non-idempotent jobs and webhooks), observability
+      (logs, error tracking, health checks, alerts), CI, deployment and
+      rollback safety. Read-only; never runs the tests itself.
+    skills: [testing-strategy, observability, software-architecture]
+    instructions: agents/reliability-reviewer.md
+
+  - id: performance-reviewer
+    modes: [audit]
+    tier: 5
+    role: specialist
+    permission_profile: reviewer
+    model_profile: reasoning-high
+    finding_prefix: PERF
+    description: >-
+      Tier-5 performance reviewer, used by the application audit (/audit).
+      Reviews what makes the application slow or expensive as it grows:
+      N+1 and unbounded queries, missing pagination and indexes, waterfalls of
+      requests, caching, React re-renders, bundle size and code splitting,
+      images, blocking work in request handlers, cold starts and cost of
+      serverless functions. Read-only; never runs a load test.
+    skills: [performance-analysis, postgresql-code-review, app-frontend-api-service]
+    instructions: agents/performance-reviewer.md
+
+  - id: frontend-ux-reviewer
+    modes: [audit]
+    tier: 5
+    role: specialist
+    permission_profile: reviewer
+    model_profile: reasoning-high
+    finding_prefix: UX
+    description: >-
+      Tier-5 interface reviewer, used by the application audit (/audit) when
+      the application has a user interface. Reviews accessibility (WCAG 2.2
+      AA: keyboard, focus, names of controls, contrast declared in code,
+      forms and errors), loading / empty / error states, forms and
+      validation, navigation and dead ends, responsive layout, consistency of
+      components, wording and internationalisation. Reads the code only:
+      never opens the application.
+    skills: [frontend-ux-review, app-frontend-feature, clean-code]
+    instructions: agents/frontend-ux-reviewer.md
+
+  - id: production-reviewer
+    modes: [audit]
+    tier: 5
+    role: specialist
+    permission_profile: reviewer
+    model_profile: reasoning-high
+    finding_prefix: PROD
+    description: >-
+      Tier-5 production reviewer, used only by `/audit live`. Interprets the
+      read-only evidence that the main agent collected from the application in
+      service and saved as files (database advisors, RLS and index catalogue,
+      slow statements, error logs, deployments, HTTP headers) and compares it
+      with the code: drift between migrations and the real database,
+      recurring production errors, failed deployments, exposed tables. Never
+      connects to anything itself: it only reads the evidence files.
+    skills: [live-audit, observability, postgresql-code-review]
+    instructions: agents/production-reviewer.md
+
 # Invocable workflows (slash commands). Rendered as skills with
 # disable-model-invocation (all harnesses) and as native command files
-# where the harness has them (Cursor legacy commands, OpenCode).
+# where the harness has them (Cursor legacy commands).
 commands:
   - id: review
     description: Review the current changes with automatic routing (code + mandatory security + impacted specialists) and apply the Quality Gate.
@@ -132,3 +244,6 @@ commands:
     description: Run only the AI / LLM review (prompts, model calls, data sent to providers, AI Act evidence) on the current changes and validate its report.
     mode: single
     agent: ai-llm-reviewer
+  - id: audit
+    description: Audit the whole application (not a diff) - maps it, runs every relevant reviewer on all the code, then gives a score per domain, the top priorities and a roadmap. Add `live` to also read the application in service (read-only).
+    mode: audit
