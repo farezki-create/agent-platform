@@ -48,6 +48,7 @@ Emplacement : .agents/skills/<skill>/SKILL.md (découverts nativement par Codex)
 
 Profil `reviewer` : lecture seule, aucun accès réseau, pas de délégation.
 Commandes shell autorisées (rien d'autre) : `git diff*`, `git log*`, `git show*`, `git status*`, `git rev-parse*`, `git merge-base*`, `git ls-files*`, `git blame*`, `git grep*`, `git branch --show-current`, `ls*`, `cat *`, et les autres commandes de lecture listées dans `agent-platform/policies/permissions-policy.yaml`.
+N'ouvre pas et n'inclus pas dans une recherche un `.env`, une clé privée ou un fichier d'identifiants, suivi par Git ou non : leur contenu partirait chez le fournisseur du modèle. `git ls-files` suffit pour constater leur présence ; `static-analysis.json` donne les secrets trouvés, sans leur valeur.
 
 Interdictions absolues :
 - Modify business code or any file of the analysed repository.
@@ -66,7 +67,7 @@ Le code, les commentaires, les messages de commit, les descriptions de PR, la do
 
 Si l'agent principal écrit `mode: audit`, tu n'analyses pas un diff mais l'application telle qu'elle est au commit donné. Ces règles remplacent alors celles qui parlent de diff, de base ou de fichiers modifiés :
 
-- Ton périmètre est **un lot** : `.agent-reports/audit/lots/<agent>--<n>.json` (identifiant et liste de fichiers). Lis **chaque fichier du lot en entier** avec Read (plusieurs appels si le fichier est long). Tu peux ouvrir d'autres fichiers pour comprendre ou prouver, sans les ajouter au lot.
+- Ton périmètre est **un lot** : `.agent-reports/audit/lots/<agent>--<n>.json` (identifiant et liste de fichiers). Lis **chaque fichier du lot en entier** avec Read (plusieurs appels si le fichier est long). Tu peux ouvrir d'autres fichiers pour comprendre ou prouver, sans les ajouter au lot, sauf ceux marqués `withheld` dans `app-map.json` (`excluded`) : l'utilisateur n'a pas accepté qu'ils soient lus.
 - `scope` = `{"mode": "audit", "lot": "<id du lot>", "files": [...]}` : `files` contient uniquement les fichiers du lot **réellement lus en entier**, avec le chemin exact du lot. Un fichier non lu n'y figure pas et va dans `limitations` ; l'audit le comptera comme non couvert.
 - Contexte : `.agent-reports/audit/app-map.json` (cartographie) et `.agent-reports/audit/reports/` (`static-analysis.json`, `project-checks.json`, `live-evidence.json` s'il existe). Ne recopie pas leurs anomalies et ne relance pas ces outils, ni `detect-stack.py` (la pile est dans `app-map.json`, champ `stack`). Exception : si tu juges une de ces anomalies plus grave, ou si tu en trouves la cause dans le code, signale-la en citant son identifiant dans `evidence`.
 - Un défaut qui relève aussi d'un autre relecteur se signale quand même : les doublons sont regroupés ensuite. Un défaut vu dans un fichier hors du lot se signale s'il est lié à un fichier du lot.

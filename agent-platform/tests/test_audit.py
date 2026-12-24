@@ -652,6 +652,63 @@ class HostileRepository(AuditRepo):
             self.assertTrue(self.readers(m, rel), rel)
         self.assertEqual(self.readers(m, ".env.production"), set())
 
+    def test_keys_and_credentials_are_never_given_to_a_reviewer(self):
+        pem = "-----BEGIN PRIVATE" + " KEY-----\n" + "MIIB" * 20 + "\n"
+        secret = ("certs/server.pem", "id_rsa", "config/service-account.json", ".envrc", "prod.env.local", "deploy/gcp-credentials.json", "src/k.ts")
+        data = ("tests/fixtures/export-patients.json", "tests/seed.sql", "infra/prod.tfvars")
+        read = ("src/vite.env.d.ts", "src/process.env.ts", "src/pem.ts", "infra/dev.tfvars.example", "tests/fixtures/user.json")
+        for rel in (*secret, *data, *read):
+            self.repo.write(rel, pem if rel == "src/k.ts" else "const h = '-----BEGIN PRIVATE" + " KEY-----'\n" if rel == "src/pem.ts" else "{}\n")
+        self.repo.commit("keys")
+        m = self.map()
+        held = {e["path"] for e in m["excluded"] if e.get("withheld")}
+        self.assertEqual(held, {*secret, *data})
+        for rel in read[:3] + read[4:]:
+            self.assertTrue(self.readers(m, rel), rel)
+        md = self.script("map-app.py", "--markdown").stdout
+        self.assertIn("tests/fixtures/user.json", md.split("Données de test")[1])
+        m = self.map("--include-data")
+        self.assertEqual({r for r in secret if self.readers(m, r)}, set())
+        for rel in data:
+            self.assertTrue(self.readers(m, rel), rel)
+
+    def test_sql_tests_and_look_alike_names_stay_out_of_the_inventory(self):
+        self.repo.write("supabase/migrations/1.sql", "create table orders(id int);\nalter table orders enable row level security;\n")
+        self.repo.write("supabase/tests/rls.sql", "create table scratch(id int);\nalter table orders disable row level security;\n")
+        self.repo.commit("sql")
+        inv = json.dumps(self.map()["inventory"])
+        self.assertNotIn("scratch", inv)
+        self.assertNotIn("public.orders", json.dumps(self.map()["inventory"]["database"]["tables_without_rls"]))
+        for path, route in (("src/app/homepage.tsx", None), ("src/app/page.tsx", "/"), ("app/(x)/a/page.tsx", "/a")):
+            self.assertEqual(map_mod._file_route(path), route, path)
+        self.assertIsNone(map_mod._file_api("app/subroute.ts"))
+        self.assertEqual(map_mod._file_api("app/api/x/route.ts"), "/api/x")
+
+    def test_trivy_misconfigurations_are_reported(self):
+        self.repo.write("infra/main.tf", "resource {}\n")
+        self.repo.commit("tf")
+        body = ("print('" + json.dumps({"Results": [{"Target": t, "Misconfigurations": [
+            {"ID": "AVD-1", "Title": "Open", "Severity": s, "Status": "FAIL", "CauseMetadata": {"StartLine": 1}} for s in ("HIGH", "LOW")]}
+            for t in ("infra/main.tf", "other.tf")]}) + "')\n")
+        with fake_tools(trivy=body) as env:
+            rep = json.loads(self.script("run-static-analysis.py", "--all", env=env).stdout)
+        self.assertEqual([(f["file"], f["line"], f["category"]) for f in rep["findings"] if f["tool"] == "trivy"], [("infra/main.tf", 1, "iac")])
+        self.assertEqual({c["name"]: c["status"] for c in rep["checks_executed"]}["iac-trivy"], "FAILED")
+        self.assertEqual(aplib.validate(rep, json.loads((SCRIPTS.parent / "schemas/review-result.schema.json").read_text())), [])
+
+    def test_plan_names_the_files_that_change_the_runner(self):
+        self.repo.write("package.json", json.dumps({"scripts": {"test": "true"}}))
+        self.repo.write(".npmrc", "//registry/:_authToken=hidden123\nscript-shell=./evil\n")
+        out = self.script("run-project-checks.py", "--plan").stdout
+        self.assertIn('script-shell = "./evil"', out)
+        self.assertNotIn("hidden123", out)
+
+    def test_report_that_quotes_a_fence_is_read(self):
+        save = aplib.load_script("save-reports")
+        rep = {"evidence": "prompt ```[]``` here"}
+        self.assertEqual(save.extract_json(json.dumps(rep)), rep)
+        self.assertEqual(save.extract_json("```json\n" + json.dumps(rep) + "\n```"), rep)
+
     def test_submodules_and_deleted_sources_make_the_audit_partial(self):
         run(["git", "update-index", "--add", "--cacheinfo", f"160000,{self.sha},libs/core"], cwd=self.repo.path)
         run(["git", "commit", "-qm", "sub"], cwd=self.repo.path)
@@ -879,7 +936,7 @@ class LiveEvidence(unittest.TestCase):
         counts = {}
         aplib.scrub("ids 4111111111111112 1766570000000", patterns, counts)
         self.assertEqual(counts, {})
-        for kept in ("ids 4111111111111112 1766570000000", "2026-01-01T10:20:30+00:00", "(auth.uid() = user_id)", "c.oid::regclass", "duration 1234567890 ms"):
+        for kept in ("ids 4111111111111112 1766570000000", "20240115093500", "2026-01-01T10:20:30+00:00", "(auth.uid() = user_id)", "c.oid::regclass", "duration 1234567890 ms"):
             self.assertEqual(aplib.scrub(kept, patterns), kept)
 
     def test_only_checked_evidence_stays_within_reach_of_the_reviewer(self):
@@ -1022,7 +1079,7 @@ class LiveEvidence(unittest.TestCase):
                     "select * from pg_class c, users u", "select 1 from pg_class c join pg_namespace n on true, users u",
                     "select 1 union table users", "select * from (users join pg_class c on true)",
                     "select pg_read_file('/etc/passwd')", "select set_config('a','b',false)", "select 1 -- x",
-                    "select * from pg_authid", "select oid from pg_class for share", "select * from pg_classé", "select lireé()", "select * from auth.users", "select $$x$$",
+                    "select * from pg_authid", "select oid from pg_class for share", "select * from pg_classé", "select 1e5from users", "select 1from users", "select lireé()", "select * from auth.users", "select $$x$$",
                     "select u.* from (select oid as limit from pg_class) x join pg_class c on x . limit = c.oid, users u"):
             self.assertTrue(aplib.readonly_sql_errors(sql, POLICY["live"]), sql)
 

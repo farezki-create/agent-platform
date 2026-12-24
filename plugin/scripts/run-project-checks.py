@@ -24,6 +24,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import re
 import shlex
 import shutil
 import signal
@@ -110,6 +111,24 @@ def shell_text(root: Path, cmd: list[str]) -> list[str]:
     return [f"{name} = {json.dumps(scripts[name])}" for name in (f"pre{cmd[2]}", cmd[2], f"post{cmd[2]}") if name in scripts]
 
 
+# Files of the repository that can change the program behind `npm run x`. A value is
+# shown only for these keys: an .npmrc may also hold a token.
+RUNNER_FILES = [".npmrc", ".yarnrc", ".yarnrc.yml", ".pnpmfile.cjs", "pnpm-workspace.yaml", "bunfig.toml"]
+RUNNER_KEYS = re.compile(r"(?i)^\s*[\"']?(script-?shell|shell|yarn-?path|node-?options|shell-?emulator|preload)\b[\"']?\s*[:= ]\s*(.+)$", re.M)
+
+
+def runner_text(root: Path) -> list[str]:
+    out = []
+    for name in RUNNER_FILES:
+        try:
+            text = (root / name).read_text(encoding="utf-8", errors="replace")
+        except OSError:
+            continue
+        out.append(f"{name}: read by the package manager, it can change the program that runs these scripts")
+        out += [f"    {m.group(1)} = {json.dumps(m.group(2).strip()[:300])}" for m in RUNNER_KEYS.finditer(text)]
+    return out
+
+
 def coverage_stamp(root: Path) -> tuple | None:
     """Identity of the coverage file: unchanged by a run, it says nothing about that run."""
     try:
@@ -162,6 +181,8 @@ def main(argv=None) -> int:
                 print(f"{role}: {' '.join(commands[role])}")
                 for text in shell_text(root, commands[role]):
                     print(f"    {text}")
+        for text in runner_text(root):
+            print(text)
         print("These scripts can call other files of the repository, not shown here.")
         print(f"blocked: {blocker}" if blocker else "ready: ask the user, then add --trusted-by-user")
         return 0

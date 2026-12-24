@@ -41,7 +41,7 @@ RUNTIME_DATA = ["policies/review-policy.yaml", "policies/security-policy.yaml",
                 "schemas/review-result.schema.json", "schemas/quality-gate.schema.json",
                 "schemas/audit-report.schema.json",
                 "registry/agents.yaml", "registry/skills.yaml"]
-GUARDED_TOOLS = "Bash|Write|Edit|MultiEdit|NotebookEdit|WebFetch|WebSearch"
+GUARDED_TOOLS = "Bash|Read|Grep|Write|Edit|MultiEdit|NotebookEdit|WebFetch|WebSearch|mcp__.*"
 
 PLUGIN_MARK = (f"<!-- {aplib.GENERATED_MARKER} (build-plugin.py) — do not edit: edit the registry "
                "of the source repository, then run agent-platform/scripts/build-plugin.py -->")

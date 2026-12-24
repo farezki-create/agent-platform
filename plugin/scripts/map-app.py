@@ -59,7 +59,7 @@ AGENT_FILES = ["**/AGENTS.md", "**/CLAUDE.md", "**/GEMINI.md", "**/SKILL.md", ".
                ".agents/**", ".opencode/**", ".github/agents/**", ".github/copilot-instructions.md", "**/.cursorrules"]
 TEXT_EXT = {".md", ".mdx", ".mdc", ".txt"}
 # Data that may be real (people, customers): never given to a model without the user's agreement.
-DATA_EXT = {".csv", ".tsv", ".jsonl", ".ndjson", ".dump", ".ldif", ".har"}
+DATA_EXT = {".tfvars", ".csv", ".tsv", ".jsonl", ".ndjson", ".dump", ".ldif", ".har"}
 RX_DATA_PATH = re.compile(r"(?i)(^|/)(data|datasets?|seeds?|dumps?|exports?|backups?)/|(^|[/._-])(seeds?|dump|export|backup)([._-][^/]*)?$")
 DATA_MIN_BYTES = 200_000  # a JSON or XML file this large is data, wherever it is
 DOC_GLOBS = ["docs/**", "**/docs/**", "LICENSE*", "CHANGELOG*", "**/CHANGELOG*"]
@@ -213,7 +213,8 @@ def scan(root: Path, policy: dict, ai_globs: list[str] | None = None,
     infrastructure carries `unread_source`: nobody reads it, so the audit
     says so and is PARTIAL (a folder named build/ or a marker must not be a
     way to hide code). `withheld` marks what is not given to a model without
-    the user's agreement: data files (include_data) and .env files (never).
+    the user's agreement: data files (include_data), and .env, key and
+    credentials files (never).
     """
     exc = policy["exclude"]
     max_bytes = int(exc.get("max_file_bytes", 400_000))
@@ -246,12 +247,12 @@ def scan(root: Path, policy: dict, ai_globs: list[str] | None = None,
             excluded.append({"path": rel, "reason": "asset (image, font, media or binary)"})
             continue
         size = path.stat().st_size
-        if aplib.is_env_file(rel):
-            exclude(rel, "environment file: only the secret scan reads it", withheld=True)
+        if aplib.is_secret_file(rel):
+            exclude(rel, "environment, key or credentials file: only the secret scan reads it", withheld=True)
             continue
-        if not include_data and (Path(rel).suffix.lower() in DATA_EXT or (kind != "test" and is_data(rel, size))):
+        if not include_data and is_data(rel, size) and not aplib._EXAMPLE.search(Path(rel).name.lower()):
             exclude(rel, "data file, not given to a model without the user's agreement",
-                    source and Path(rel).suffix.lower() not in DATA_EXT, withheld=True)
+                    source and Path(rel).suffix.lower() not in DATA_EXT - {".tfvars"}, withheld=True)
             continue
         if size > max_bytes:
             exclude(rel, f"too large to be read in full ({size} bytes > {max_bytes})", source)
@@ -259,6 +260,9 @@ def scan(root: Path, policy: dict, ai_globs: list[str] | None = None,
         text = read_text(path)
         if text is None:
             exclude(rel, "binary content", source)
+            continue
+        if aplib.PEM_BODY.search(text):
+            exclude(rel, "holds a private key: only the secret scan reads it", source, withheld=True)
             continue
         if is_generated(text, markers):
             exclude(rel, "generated file (marker in its first lines)", source)
@@ -430,9 +434,9 @@ PAGES_ROUTERS = {"next", "nuxt", "astro", "gatsby"}  # frameworks where pages/ i
 
 def _file_route(path: str) -> str | None:
     """Route of a file-based router (Next.js app/pages, SvelteKit, Astro)."""
-    m = re.match(r"(?:.*/)?(?:src/)?app/(.*?)/?page\.(?:tsx|jsx|ts|js|mdx)$", path)
+    m = re.match(r"(?:.*/)?(?:src/)?app/(?:(.*)/)?page\.(?:tsx|jsx|ts|js|mdx)$", path)
     if m is not None:
-        return "/" + re.sub(r"\([^)]*\)/?", "", m.group(1)).strip("/")
+        return "/" + re.sub(r"\([^)]*\)/?", "", m.group(1) or "").strip("/")
     m = re.match(r"(?:.*/)?(?:src/)?pages/(?!api/)(.+)\.(?:tsx|jsx|ts|js|mdx|astro|vue)$", path)
     if m is not None and not m.group(1).split("/")[-1].startswith("_"):
         return "/" + re.sub(r"(^|/)index$", "", m.group(1)).strip("/")
@@ -443,9 +447,9 @@ def _file_route(path: str) -> str | None:
 
 
 def _file_api(path: str) -> str | None:
-    m = re.match(r"(?:.*/)?(?:src/)?app/(.*?)/?route\.(?:ts|js)$", path)
+    m = re.match(r"(?:.*/)?(?:src/)?app/(?:(.*)/)?route\.(?:ts|js)$", path)
     if m is not None:
-        return "/" + m.group(1).strip("/")
+        return "/" + (m.group(1) or "").strip("/")
     m = re.match(r"(?:.*/)?(?:src/)?pages/(api/.+)\.(?:ts|js)$", path)
     if m is not None:
         return "/" + re.sub(r"/index$", "", m.group(1))
@@ -512,7 +516,7 @@ def inventory(files: list[dict], excluded: list[dict], deps: set[str]) -> dict:
         m = re.match(r"supabase/functions/([^/_][^/]*)/", path)
         if m:
             edge.add(m.group(1))
-        if kind == "database" or path.endswith(".sql"):
+        if kind != "test" and (kind == "database" or path.endswith(".sql")):
             if "/migrations/" in path or "/migration/" in path:
                 migrations += 1
             # files are sorted by path (the order of migrations): the last event wins
@@ -662,11 +666,19 @@ def to_markdown(m: dict) -> str:
         lots = [lot for lot in m["lots"] if lot["agent"] == agent]
         out.append(f"| `{agent}` | {len(lots)} | {sum(len(lot['files']) for lot in lots)} | "
                    f"{len(m['unassigned'].get(agent, []))} |")
+    fixtures = sorted({f for lot in m["lots"] for f in lot["files"]
+                       if Path(f).suffix.lower() in (".json", ".sql", ".xml", ".yaml", ".yml") and aplib.is_test_path(f)})
+    if fixtures:
+        out += ["", f"## Données de test qui seront lues ({len(fixtures)})", "",
+                "À vérifier avant de lancer les relecteurs : elles ne doivent pas venir de vraies personnes.", ""]
+        out += [f"- {json.dumps(f, ensure_ascii=False)}" for f in fixtures[:40]]
+        if len(fixtures) > 40:
+            out.append(f"- … et {len(fixtures) - 40} autres (dans `lots`)")
     withheld = [e for e in m["excluded"] if e.get("withheld")]
     if withheld:
-        out += ["", f"## Non transmis aux relecteurs ({len(withheld)})", "",
+        out += ["", f"## Non attribués aux relecteurs ({len(withheld)})", "",
                 "Fichiers de données (à transmettre avec `--include-data`, seulement si l'utilisateur l'accepte) et fichiers "
-                "`.env` (jamais transmis) :", ""]
+                "`.env`, clés et identifiants (jamais) :", ""]
         out += [f"- {json.dumps(e['path'], ensure_ascii=False)}" for e in withheld[:40]]
         if len(withheld) > 40:
             out.append(f"- … et {len(withheld) - 40} autres (`excluded`, champ `withheld`)")

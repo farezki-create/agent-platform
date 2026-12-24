@@ -178,9 +178,14 @@ Comment lire le rapport :
   pas de note ; sans assez de domaines évalués, il n'y a pas de note globale.
 - Lint, types, tests et build ne sont lancés qu'après votre accord : ils exécutent
   le code du dépôt audité. La commande vous montre le contenu exact des scripts.
-- Les fichiers de données (CSV, exports, `seed.sql`, gros JSON) et les `.env` ne sont
-  pas transmis aux relecteurs. La commande les nomme ; les fichiers de données ne sont
-  lus que si vous l'acceptez, les `.env` jamais (seul le scan de secrets les lit).
+- Les fichiers de données (CSV, exports, `seed.sql`, gros JSON, `*.tfvars`), les `.env`,
+  les clés privées et les fichiers d'identifiants ne sont pas attribués aux relecteurs. La commande les nomme ; les fichiers de données ne sont
+  lus que si vous l'acceptez, les autres jamais.
+  Sous Claude Code, un garde-fou refuse aussi aux relecteurs de les ouvrir ou de
+  chercher dedans ; ailleurs, c'est une consigne. Ce tri se fait d'après le nom, le
+  dossier et la présence d'une clé privée : une donnée réelle dans un fichier au nom
+  ordinaire (par exemple `tests/fixtures/liste.json`) est lue. La commande nomme les
+  données de test transmises : vérifiez-les.
 - SQLFluff, TFLint et Checkov ne sont pas lancés pendant un audit : ils chargent la
   configuration du dépôt, qui peut désigner du code à exécuter.
 - Seul le `package-lock.json` de la racine est contrôlé pour les vulnérabilités

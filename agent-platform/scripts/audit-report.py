@@ -522,7 +522,7 @@ def to_markdown(res: dict, app_map: dict, policy: dict) -> str:
     out += ["", f"Fichiers exclus de la lecture : {len(exc)}, dont {len(source)} de code, de configuration, de base de "
             "données ou d'infrastructure (les autres : ressources, documentation, fichiers dérivés)."]
     if withheld := [e for e in exc if e.get("withheld")]:
-        out += ["", "Données et fichiers `.env` non transmis aux relecteurs (`.env` : seul le scan de secrets les a lus) :", ""]
+        out += ["", "Données, `.env`, clés et identifiants non attribués aux relecteurs (consigne donnée à chacun de ne pas les ouvrir) :", ""]
         out += [f"- {_code(e['path'])}" for e in withheld[:60]]
         if len(withheld) > 60:
             out.append(f"- … et {len(withheld) - 60} autres (voir `app-map.json`)")

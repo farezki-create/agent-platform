@@ -211,7 +211,7 @@ def run_external(root: Path, changed: list[str], tmp: Path,
                   str(root) if whole_repo else "."], tmp if whole_repo else root, env)
         try:
             res = json.loads(p.stdout or "{}")
-            n = 0
+            n = bad = 0
             for target in res.get("Results", []) or []:
                 for v in target.get("Vulnerabilities", []) or []:
                     if v.get("Severity") not in ("CRITICAL", "HIGH"):
@@ -225,8 +225,22 @@ def run_external(root: Path, changed: list[str], tmp: Path,
                                      "impact": "Known vulnerability in a dependency.",
                                      "recommendation": f"Upgrade to {v.get('FixedVersion') or 'a fixed version'}.",
                                      "confidence": "HIGH", "finding_type": "CONFIRMED", "blocking": True, "tool": "trivy"})
+                for v in target.get("Misconfigurations", []) or []:
+                    if v.get("Severity") not in ("CRITICAL", "HIGH") or v.get("Status", "FAIL") != "FAIL" \
+                            or target.get("Target") not in changed:
+                        continue
+                    bad += 1
+                    findings.append({"id": f"SAST-{300 + len(findings):03d}", "severity": v["Severity"], "category": "iac",
+                                     "title": f"{v.get('ID')}: {v.get('Title', '')}"[:200], "file": target.get("Target"),
+                                     "line": (v.get("CauseMetadata") or {}).get("StartLine") or None,
+                                     "evidence": f"trivy: {v.get('Message') or v.get('Title', '')}"[:500],
+                                     "impact": (v.get("Description") or "Insecure infrastructure setting.")[:500],
+                                     "recommendation": (v.get("Resolution") or "Apply the fix described by the rule.")[:500],
+                                     "confidence": "HIGH", "finding_type": "POTENTIAL", "blocking": False, "tool": "trivy"})
             checks.append({"name": "deps-trivy", "tool": "trivy", "status": "FAILED" if n else ("PASSED" if p.returncode == 0 else "ERROR"),
                            "mandatory": False, "details": f"{n} HIGH/CRITICAL vulnerabilities"})
+            checks.append({"name": "iac-trivy", "tool": "trivy", "status": "FAILED" if bad else ("PASSED" if p.returncode == 0 else "ERROR"),
+                           "mandatory": False, "details": f"{bad} HIGH/CRITICAL misconfiguration(s) in the files examined"})
         except json.JSONDecodeError:
             checks.append({"name": "deps-trivy", "tool": "trivy", "status": "ERROR", "mandatory": False,
                            "details": p.stderr[-300:]})

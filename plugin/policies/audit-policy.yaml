@@ -332,7 +332,7 @@ live:
     - pg_stat_statements
     - pg_roles
     - storage.buckets
-  allowed_functions: ["pg_relation_size", "pg_total_relation_size", "round", "left", "cardinality", "has_table_privilege", "has_any_column_privilege", "pg_has_role", "current_database"]
+  allowed_functions: ["pg_relation_size", "pg_total_relation_size", "round", "left", "cardinality", "has_schema_privilege", "has_table_privilege", "has_any_column_privilege", "pg_has_role", "current_database"]
   max_evidence_bytes: 500000
   max_findings_per_query: 50
   # Evidence older than this when it is validated is refused.
@@ -363,7 +363,7 @@ live:
             - {when: {reads_all_stats: false}, text: "le rôle qui collecte ne lit pas toutes les statistiques ; des requêtes lentes peuvent manquer."}
         - id: sql-rls-disabled-tables
           what: "Tables du schéma public sans Row Level Security ; `exposed` : un rôle de l'API (anon, authenticated) y a accès ; `from_extension` : la table appartient à une extension."
-          sql: "select n.nspname as schema, c.relname as table_name, exists (select 1 from pg_roles r where r.rolname in ('anon', 'authenticated') and (has_table_privilege(r.oid, c.oid, 'SELECT, INSERT, UPDATE, DELETE') or has_any_column_privilege(r.oid, c.oid, 'SELECT, INSERT, UPDATE'))) as exposed, exists (select 1 from pg_depend d where d.classid = 'pg_class'::regclass and d.objid = c.oid and d.deptype = 'e') as from_extension from pg_class c join pg_namespace n on n.oid = c.relnamespace where c.relkind in ('r', 'p') and n.nspname = 'public' and not c.relrowsecurity order by 1, 2"
+          sql: "select n.nspname as schema, c.relname as table_name, exists (select 1 from pg_roles r where r.rolname in ('anon', 'authenticated') and has_schema_privilege(r.oid, n.oid, 'USAGE') and (has_table_privilege(r.oid, c.oid, 'SELECT, INSERT, UPDATE, DELETE') or has_any_column_privilege(r.oid, c.oid, 'SELECT, INSERT, UPDATE'))) as exposed, exists (select 1 from pg_depend d where d.classid = 'pg_class'::regclass and d.objid = c.oid and d.deptype = 'e') as from_extension from pg_class c join pg_namespace n on n.oid = c.relnamespace where c.relkind in ('r', 'p') and n.nspname = 'public' and not c.relrowsecurity order by 1, 2"
           finding:
             where: {exposed: true, from_extension: false}
             severity: CRITICAL
@@ -376,7 +376,7 @@ live:
             effort: M
         - id: sql-views-without-rls
           what: "Vues, vues matérialisées et tables externes du schéma public ; `bypasses_rls` : un rôle de l'API y a accès et la RLS des tables sources ne s'applique pas à lui."
-          sql: "select n.nspname as schema, c.relname as view_name, c.relkind as kind, c.reloptions as options, (exists (select 1 from pg_roles r where r.rolname in ('anon', 'authenticated') and (has_table_privilege(r.oid, c.oid, 'SELECT, INSERT, UPDATE, DELETE') or has_any_column_privilege(r.oid, c.oid, 'SELECT, INSERT, UPDATE'))) and not (c.relkind = 'v' and c.reloptions is not null and c.reloptions && array['security_invoker=true', 'security_invoker=on', 'security_invoker=yes', 'security_invoker=1'])) as bypasses_rls, exists (select 1 from pg_depend d where d.classid = 'pg_class'::regclass and d.objid = c.oid and d.deptype = 'e') as from_extension from pg_class c join pg_namespace n on n.oid = c.relnamespace where c.relkind in ('v', 'm', 'f') and n.nspname = 'public' order by 1, 2"
+          sql: "select n.nspname as schema, c.relname as view_name, c.relkind as kind, c.reloptions as options, (exists (select 1 from pg_roles r where r.rolname in ('anon', 'authenticated') and has_schema_privilege(r.oid, n.oid, 'USAGE') and (has_table_privilege(r.oid, c.oid, 'SELECT, INSERT, UPDATE, DELETE') or has_any_column_privilege(r.oid, c.oid, 'SELECT, INSERT, UPDATE'))) and not (c.relkind = 'v' and c.reloptions is not null and c.reloptions && array['security_invoker=true', 'security_invoker=on', 'security_invoker=yes', 'security_invoker=1'])) as bypasses_rls, exists (select 1 from pg_depend d where d.classid = 'pg_class'::regclass and d.objid = c.oid and d.deptype = 'e') as from_extension from pg_class c join pg_namespace n on n.oid = c.relnamespace where c.relkind in ('v', 'm', 'f') and n.nspname = 'public' order by 1, 2"
           finding:
             where: {bypasses_rls: true, from_extension: false}
             severity: HIGH
@@ -475,7 +475,7 @@ live:
           sql: "select n.nspname as schema, p.proname as function_name, p.proconfig as settings from pg_proc p join pg_namespace n on n.oid = p.pronamespace where p.prosecdef and n.nspname = 'public' order by 1, 2"
         - id: sql-api-role-grants
           what: "Droits accordés aux rôles de l'API (anon, authenticated) sur les tables."
-          sql: "select r.rolname as role, n.nspname as schema, c.relname as table_name, c.relrowsecurity as rls_enabled, has_table_privilege(r.oid, c.oid, 'SELECT') as can_select, has_table_privilege(r.oid, c.oid, 'INSERT') as can_insert, has_table_privilege(r.oid, c.oid, 'UPDATE') as can_update, has_table_privilege(r.oid, c.oid, 'DELETE') as can_delete, has_any_column_privilege(r.oid, c.oid, 'SELECT') as can_select_some_columns, has_any_column_privilege(r.oid, c.oid, 'INSERT, UPDATE') as can_write_some_columns from pg_class c join pg_namespace n on n.oid = c.relnamespace join pg_roles r on r.rolname in ('anon', 'authenticated') where c.relkind in ('r', 'p') and n.nspname = 'public' and (has_table_privilege(r.oid, c.oid, 'SELECT, INSERT, UPDATE, DELETE') or has_any_column_privilege(r.oid, c.oid, 'SELECT, INSERT, UPDATE')) order by 1, 2, 3"
+          sql: "select r.rolname as role, n.nspname as schema, c.relname as table_name, c.relrowsecurity as rls_enabled, has_table_privilege(r.oid, c.oid, 'SELECT') as can_select, has_table_privilege(r.oid, c.oid, 'INSERT') as can_insert, has_table_privilege(r.oid, c.oid, 'UPDATE') as can_update, has_table_privilege(r.oid, c.oid, 'DELETE') as can_delete, has_any_column_privilege(r.oid, c.oid, 'SELECT') as can_select_some_columns, has_any_column_privilege(r.oid, c.oid, 'INSERT, UPDATE') as can_write_some_columns from pg_class c join pg_namespace n on n.oid = c.relnamespace join pg_roles r on r.rolname in ('anon', 'authenticated') where c.relkind in ('r', 'p') and n.nspname = 'public' and has_schema_privilege(r.oid, n.oid, 'USAGE') and (has_table_privilege(r.oid, c.oid, 'SELECT, INSERT, UPDATE, DELETE') or has_any_column_privilege(r.oid, c.oid, 'SELECT, INSERT, UPDATE')) order by 1, 2, 3"
         - id: sql-storage-buckets
           what: "Buckets de stockage et leur visibilité."
           sql: "select id, name, public, file_size_limit, allowed_mime_types from storage.buckets order by 1"
@@ -492,7 +492,7 @@ live:
         - id: sql-slow-statements
           logs: true
           what: "Requêtes les plus coûteuses (pg_stat_statements) : lectures et écritures seulement. PostgreSQL y remplace la plupart des valeurs, pas les commentaires ni toujours les littéraux : ils ne sont retirés qu'au contrôle des preuves, d'où le même accord que pour les journaux. Les commandes d'administration, enregistrées telles quelles, sont exclues."
-          sql: "select calls, round(mean_exec_time::numeric, 1) as mean_ms, round(total_exec_time::numeric) as total_ms, rows, left(query, 300) as query from pg_stat_statements where query ~* '^[[:space:]]*(select|insert|update|delete|with)[[:space:]]' or query = '<insufficient privilege>' order by total_exec_time desc limit 25"
+          sql: "select calls, round(mean_exec_time::numeric, 1) as mean_ms, round(total_exec_time::numeric) as total_ms, rows, left(query, 300) as query from pg_stat_statements where query ~* '^([[:space:](]|/[*]([^*]|[*]+[^*/])*[*]+/|-{2}[^[:cntrl:]]*[[:cntrl:]])*(select|insert|update|delete|with)[^[:alnum:]_]' or query = '<insufficient privilege>' order by total_exec_time desc limit 25"
           limits:
             - {when: {query: "<insufficient privilege>"}, text: "le texte de certaines requêtes coûteuses est masqué au rôle qui collecte."}
     vercel:

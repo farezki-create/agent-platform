@@ -30,7 +30,12 @@ lit ni dans quel pays : c'est à vous de le vérifier avant de lancer `live`.
 (Semgrep, Trivy, SQLFluff, Checkov…) chargent la configuration du dépôt analysé ou
 vont sur le réseau : l'agent principal les lance avec `run-static-analysis.py`, les
 relecteurs lisent son rapport. `guard-readonly.py` refuse aussi les options qui
-écrivent un fichier ou lancent un programme (`git grep -O`, `rg --pre`, `sort -o`…).
+écrivent un fichier ou lancent un programme (`git grep -O`, `rg --pre`, `sort -o`…),
+la lecture des `.env`, clés et données retenues, et les connecteurs MCP. Il agit au
+mieux : il ne remplace pas le retrait des secrets du dépôt.
+Avec Codex, Cursor, Copilot ou OpenCode, les sous-agents peuvent hériter des
+connecteurs de la session : débranchez ceux de production après la collecte de
+`/audit live`, avant de lancer les relecteurs.
 Dans les outils sans ce contrôle à l'exécution, seules les règles natives générées
 s'appliquent.
 

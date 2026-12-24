@@ -30,8 +30,15 @@ RESERVED = {"impact", "quality-gate"}
 
 
 def extract_json(text: str):
-    """Accept raw JSON or JSON wrapped in a ```json fence (common LLM habit)."""
+    """Accept raw JSON or JSON wrapped in a ```json fence (common LLM habit).
+
+    The whole answer is tried first: a report may quote a fence in its evidence.
+    """
     text = text.strip()
+    try:
+        return json.loads(text)
+    except ValueError:
+        pass
     fence = re.search(r"```(?:json)?\s*(\{.*\}|\[.*\])\s*```", text, re.S)
     if fence:
         text = fence.group(1)

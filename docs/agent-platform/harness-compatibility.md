@@ -63,6 +63,8 @@ exécutions réelles (voir architecture.md, « Tests »).
   la lecture seule repose sur `--sandbox read-only` (CI) ou la configuration
   de l'utilisateur. En interactif, l'utilisateur doit lancer Codex en
   lecture seule ou en mode approbation.
+- Les sous-agents peuvent donc hériter des connecteurs MCP de la session (non
+  vérifié) : débrancher ceux de production avant de lancer les relecteurs.
 - La configuration projet `.codex/config.toml` n'est chargée que si le projet
   est marqué de confiance.
 

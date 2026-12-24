@@ -576,6 +576,8 @@ def readonly_sql_errors(sql: str, live_policy: dict) -> list[str]:
         errors.append("unbalanced quote")
     if not text.isascii():  # PostgreSQL accepts them in names, the tokens below do not
         errors.append("only ASCII characters are allowed outside string literals")
+    if re.search(r"(?<![\w.])\d[\d.]*[a-z_]", text, re.I):  # `1e5from t`: PostgreSQL < 15 reads a FROM there
+        errors.append("a number must be followed by a space")
     tokens = [m.group(0).lower() for m in _SQL_TOKEN.finditer(text)]
     if not tokens or tokens[0] != "select":
         errors.append("must start with SELECT")
@@ -619,10 +621,23 @@ TEST_GLOBS = ["**/*.test.*", "**/*.spec.*", "**/__tests__/**", "tests/**", "**/t
 _TEST_CLASS = re.compile(r"(^|/|[a-z0-9_])Tests?\.(java|kt|cs|scala|php)$")  # case matters: Latest.java is not a test
 
 
+_EXAMPLE = re.compile(r"example|sample|template|dist|defaults")
+_ENV_NAME = re.compile(r"\.env(rc)?(\.|$)|.+\.env$|.+\.env\.(?!.*(ts|tsx|js|jsx|mjs|cjs|py|rb|go|php|sh|md|vue)$)")
+_SECRET_NAME = re.compile(
+    r".+\.(pem|key|p12|pfx|jks|keystore|ppk|kdbx)$|id_(rsa|dsa|ecdsa|ed25519)$|\.(netrc|pypirc|pgpass|htpasswd)$"
+    r"|(.*[._-])?(service[._-]?account|client[._-]?secret)[\w.-]*\.json$|(.*[._-])?credentials(\.json)?$")
+
+
 def is_env_file(path: str) -> bool:
     """A .env file that may hold real values (not .env.example and the like)."""
     name = path.rsplit("/", 1)[-1].lower()
-    return bool(re.match(r"\.env(\.|$)|.+\.env$", name)) and not re.search(r"example|sample|template|dist|defaults", name)
+    return bool(_ENV_NAME.match(name)) and not _EXAMPLE.search(name)
+
+
+def is_secret_file(path: str) -> bool:
+    """.env, private key or credentials file, by its name: never given to a reviewer."""
+    name = path.rsplit("/", 1)[-1].lower()
+    return is_env_file(path) or (bool(_SECRET_NAME.match(name)) and not _EXAMPLE.search(name))
 
 
 def is_test_path(path: str) -> bool:
@@ -639,6 +654,10 @@ PEM = re.compile(r"-----BEGIN [A-Z0-9 ]{0,40}PRIVATE KEY(?: BLOCK)?-----[\s\S]*?
                  r"(?:-----END [A-Z0-9 ]{0,40}PRIVATE KEY(?: BLOCK)?-----|\Z)")
 
 
+# The same with a real body: a header alone in a program or a document is not a key.
+PEM_BODY = re.compile(r"-----BEGIN [A-Z0-9 ]{0,40}PRIVATE KEY(?: BLOCK)?-----(?:\\[nr]|[\s\"'+,])*[A-Za-z0-9+/=]{40}")
+
+
 def _nir(m: re.Match[str]) -> str:
     """French social security number: valid key, or the usual grouping when the key is missing."""
     raw = re.sub(r"[ .-]", "", m.group(0)).upper()
@@ -650,6 +669,8 @@ def _nir(m: re.Match[str]) -> str:
 
 def _card(m: re.Match[str]) -> str:
     digits = [int(c) for c in m.group(0) if c.isdigit()][::-1]
+    if digits[:-3:-1] == [2, 0]:  # no card starts with 20: a timestamp (version of a migration)
+        return m.group(0)
     total = sum(d if i % 2 == 0 else (d * 2 - 9 if d > 4 else d * 2) for i, d in enumerate(digits))
     return "<card>" if total % 10 == 0 else m.group(0)
 
