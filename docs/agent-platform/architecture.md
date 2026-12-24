@@ -207,10 +207,6 @@ Amélioration identifiée : la même anomalie signalée par plusieurs relecteurs
 avec des titres différents n'est pas fusionnée (empreinte = catégorie, fichier,
 ligne, titre normalisé).
 
-**Audit (1.2.0)** : essayé sur une petite application de démonstration écrite pour
-l'occasion, avant la correction des défauts trouvés en revue (12 fichiers, défauts volontaires) avec quatre vrais relecteurs sur
-neuf et des relevés de production **simulés**. Les quatre rapports étaient
-valides, et l'audit s'est déclaré PARTIEL pour les cinq lots laissés sans rapport.
-Les requêtes SQL ont été exécutées sur un PostgreSQL 16 local. Non essayés : la
-commande `/audit` de bout en bout, le mode `live` sur un vrai projet, et une
-grosse application.
+**Audit (1.2.0)** : les requêtes SQL ont été exécutées sur un PostgreSQL 16 local. Non
+essayés : le mode `live` sur un vrai projet (relevés simulés seulement), l'accord avant
+d'exécuter le code du projet, et une grosse application.
