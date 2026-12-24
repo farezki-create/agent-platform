@@ -797,7 +797,7 @@ class HostileRepository(AuditRepo):
         for rel, line in (("a.ts", 'DB_PASSWORD = "hunter2!"'), ("a.json", '"password": "hunter2x"'), ("a.ts", "const dbPassword: string = 'abc123!'"),
                           ("a.py", "SECRET_KEY='dj4ngo-insecure'"), ("a.ts", "url = 'https://bob:s3cr3t@host/x'"), ("a.ts", "'Basic Ym9iOnMzY3IzdHBhc3M='"),
                           ("a.yml", "  password: hunter"), ("a.yml", "- DB_PASSWORD=postgres"), ("app.properties", "api.key=abcd1234"),
-                          ("Dockerfile", "ENV API_TOKEN=abcd1234"), ("a.yml", "jwt_secret: abcd1234 # x"), ("a.yml", "url: postgres://u:a/bcd@h/db")):
+                          ("Dockerfile", "ENV API_TOKEN=abcd1234"), ("a.yml", "jwt_secret: abcd1234 # x"), ("a.yml", "url: postgres://u:" + "a/bcd@h/db")):
             self.assertEqual(find.lines(rel, line), [1], (rel, line))
         for rel, line in (("a.ts", "password = process.env.DB_PASSWORD"), ("a.ts", 'label: "Password"'), ("fr.json", '"password": "Password"'),
                           ("a.ts", 'type="password"'), ("a.yml", "password: ${DB_PASSWORD}"), ("a.yml", "password: required"), ("a.yml", "secretName: my-app-1"),
