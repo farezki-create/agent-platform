@@ -105,32 +105,42 @@ profiles:
     # written in full (no abbreviation). `-x`: no value; `-x=`: a value; `-x?`:
     # a value may be attached; `-x=2`: two values. An option that writes a file,
     # runs a program, or reads a file not named on the command line (-f, -O,
-    # --contents, --files0-from, --no-index...) must never be added here.
+    # --contents, --files0-from, --no-index...), changes how file names are
+    # written (colour, --null), or follows a file under another name (--follow,
+    # git log -L) must never be added here.
     # numeric: `-5` accepted. max_args: maximum number of files.
     shell_options:
-      git diff: &git_diff
+      git diff:
         numeric: true
         options: >-
-          -p -u --patch -U= --unified= -s --no-patch --stat? --numstat --shortstat --dirstat? --compact-summary --summary
+          -p -u --patch -U? --unified= -s --no-patch --stat? --numstat --shortstat --dirstat? --compact-summary --summary
           --raw --name-only --name-status --minimal --patience --histogram --diff-algorithm= -W --function-context
           -w -b --ignore-all-space --ignore-space-change --ignore-space-at-eol --ignore-blank-lines
-          -M? --find-renames? --no-renames --word-diff? --color-words --color? --no-color --full-index --abbrev? --relative? --no-relative
+          -M? --find-renames? --no-renames --word-diff? --color-words --no-color --full-index --abbrev? --relative? --no-relative
           --exit-code --quiet --no-prefix --no-ext-diff --no-textconv --inter-hunk-context= --diff-filter=
           --cached --staged --merge-base --cc -c -m -S= -G= --pickaxe-regex --pickaxe-all -a --text -z -R
-      git log: &git_log
+      git log:
         numeric: true
         options: >-
-          -p -u --patch -U= --unified= -s --no-patch --stat? --numstat --shortstat --dirstat? --compact-summary --summary
+          -p -u --patch -U? --unified= -s --no-patch --stat? --numstat --shortstat --dirstat? --compact-summary --summary
           --raw --name-only --name-status --minimal --patience --histogram --diff-algorithm= -W --function-context
           -w -b --ignore-all-space --ignore-space-change --ignore-space-at-eol --ignore-blank-lines
-          -M? --find-renames? --no-renames --word-diff? --color-words --color? --no-color --full-index --abbrev? --relative? --no-relative
+          -M? --find-renames? --no-renames --word-diff? --color-words --no-color --full-index --abbrev? --relative? --no-relative
           --no-prefix --no-ext-diff --no-textconv --inter-hunk-context= --diff-filter=
           --cc -c -m -S= -G= --pickaxe-regex --pickaxe-all -a --text -z -R
           --oneline --graph --decorate? --no-decorate -n= --max-count= --skip= --since= --until= --after= --before=
           --author= --committer= --grep= -i --regexp-ignore-case -E --extended-regexp -F --fixed-strings --all-match --invert-grep
-          --all --branches? --tags? --remotes? --merges --no-merges --first-parent --follow --reverse
-          --pretty? --format= --date= --abbrev-commit --no-abbrev-commit --topo-order --date-order --left-right --source -L=
-      git show: *git_log
+          --all --branches? --tags? --remotes? --merges --no-merges --first-parent --reverse
+          --pretty? --format= --date= --abbrev-commit --no-abbrev-commit --topo-order --date-order --left-right --source
+      # no option that adds commits (--all, --branches...): the files shown would not be those checked
+      git show:
+        options: >-
+          -p -u --patch -U? --unified= -s --no-patch --stat? --numstat --shortstat --dirstat? --compact-summary --summary
+          --raw --name-only --name-status --minimal --patience --histogram --diff-algorithm= -W --function-context
+          -w -b --ignore-all-space --ignore-space-change --ignore-space-at-eol --ignore-blank-lines
+          -M? --find-renames? --no-renames --word-diff? --color-words --no-color --full-index --abbrev? --relative? --no-relative
+          --no-prefix --no-ext-diff --no-textconv --inter-hunk-context= --diff-filter= --cc -c -m -a --text -z
+          --oneline --decorate? --no-decorate --pretty? --format= --date= --abbrev-commit --no-abbrev-commit
       git status: {options: "-s --short -b --branch --porcelain? -u? --untracked-files? --ignored? -z --long"}
       git rev-parse:
         options: "--verify -q --quiet --short? --abbrev-ref? --symbolic-full-name --show-toplevel --show-prefix --show-cdup --git-dir --is-inside-work-tree --is-shallow-repository"
@@ -143,8 +153,8 @@ profiles:
         options: >-
           -n --line-number -i --ignore-case -w --word-regexp -v --invert-match -E --extended-regexp -G --basic-regexp
           -F --fixed-strings -P --perl-regexp -l --files-with-matches --name-only -L --files-without-match -c --count -q --quiet
-          -h -H -o --only-matching -a --text -I -W --function-context -p --show-function -z --null -e= -A= --after-context= -B= --before-context=
-          -C= --context= -m= --max-count= --max-depth= --and --or --not --all-match --heading --break --column --color? --no-color
+          -h -H -o --only-matching -a --text -I -W --function-context -p --show-function -e= -A= --after-context= -B= --before-context=
+          -C= --context= -m= --max-count= --max-depth= --and --or --not --all-match --heading --break --column --no-color
           --cached --untracked --full-name
       git branch --show-current: {options: "", max_args: 0}
       ls: {options: "-1 -a -A -d -F -g -G -h -i -l -L -n -o -p -r -R -s -S -t -u -U -X --all --almost-all --recursive --human-readable --color?"}
@@ -155,19 +165,19 @@ profiles:
       grep:
         numeric: true
         options: >-
-          -E -F -G -P -i -y -v -w -x -c -l -L -q -s -n -H -h -o -a -b -I -r -R -z -Z -T -U -e= -m= -A= -B= -C=
+          -E -F -G -P -i -y -v -w -x -c -l -L -q -s -n -H -h -o -a -b -I -r -R -T -U -e= -m= -A= -B= -C=
           --extended-regexp --fixed-strings --basic-regexp --perl-regexp --ignore-case --invert-match --word-regexp --line-regexp
           --count --files-with-matches --files-without-match --quiet --silent --no-messages --line-number --with-filename --no-filename
-          --only-matching --text --byte-offset --recursive --dereference-recursive --null --null-data --regexp= --max-count=
-          --after-context= --before-context= --context= --include= --exclude= --exclude-dir= --color? --colour?
+          --only-matching --text --byte-offset --recursive --dereference-recursive --regexp= --max-count=
+          --after-context= --before-context= --context= --include= --exclude= --exclude-dir=
       rg:
         options: >-
-          -n -N -i -s -S -v -w -x -c -l -q -o -F -P -U -H -I -a -u -p -0 -. -e= -m= -A= -B= -C= -g= -t= -T= -d= -M= -r=
+          -n -N -i -s -S -v -w -x -c -l -q -o -F -P -U -H -I -a -u -. -e= -m= -A= -B= -C= -g= -t= -T= -d= -M= -r=
           --line-number --no-line-number --ignore-case --case-sensitive --smart-case --invert-match --word-regexp --line-regexp
           --count --count-matches --files-with-matches --files-without-match --files --quiet --only-matching --fixed-strings --pcre2
-          --multiline --multiline-dotall --with-filename --no-filename --text --unrestricted --pretty --null --hidden --no-ignore --no-ignore-vcs
+          --multiline --multiline-dotall --with-filename --no-filename --text --unrestricted --hidden --no-ignore --no-ignore-vcs
           --regexp= --max-count= --after-context= --before-context= --context= --glob= --iglob= --type= --type-not= --max-depth=
-          --max-columns= --replace= --heading --no-heading --column --vimgrep --trim --stats --sort= --sortr= --color= --no-messages --no-config
+          --max-columns= --replace= --heading --no-heading --column --vimgrep --trim --stats --sort= --sortr= --no-messages --no-config
       find:
         # an expression, not options: tests and the actions that only print names
         options: >-
@@ -185,7 +195,7 @@ profiles:
       python3 agent-platform/scripts/detect-stack.py: {max_args: 0, options: "--root= --markdown"}
       python3 agent-platform/scripts/detect-impact.py: {max_args: 0, options: "--root= --base= --head= --staged --scope= --full --extra-agent= --commit="}
       # writes its verdict beside the reports: the orchestrator needs it
-      python3 agent-platform/scripts/quality-gate.py: {max_args: 0, options: "--root= --reports= --commit= --impact= --base= --head= --full --today="}
+      python3 agent-platform/scripts/quality-gate.py: {max_args: 0, options: "--root= --reports= --commit= --impact= --base= --head= --full"}
 
   orchestrator:
     description: Read-only analysis plus delegation to specialist reviewers.

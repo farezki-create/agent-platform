@@ -265,7 +265,11 @@ def evaluate(audit_dir: Path, app_map: dict, policy: dict, review_policy: dict, 
     ran = {c["tool"] for source, rep in valid if source in TIER0 for c in rep["checks_executed"]
            if c.get("tool") in SCANNERS and c["status"] in ("PASSED", "FAILED")}
     context = {**context, "scanners": ", ".join(sorted(ran))[:80] or "aucun",
-               "data": "transmis avec accord" if app_map.get("data_included") else "non transmis"}
+               "data": "aucun repéré" if not app_map.get("data_files") else
+               "attribués aux relecteurs (accord déclaré)" if app_map.get("data_included") else "non attribués aux relecteurs"}
+    if n := len(app_map.get("test_data") or []):
+        limitations.append({"source": "app-map", "text": f"{n} fichier(s) de données de test attribué(s) aux relecteurs : "
+                            "le script ne sait pas s'ils viennent de vraies personnes."})
 
     # ---------------- findings: merge, deduplicate --------------------------
     merged: dict[str, dict] = {}

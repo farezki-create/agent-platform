@@ -57,11 +57,10 @@ PROMPT_GLOBS = ["**/prompts/**", "**/prompt/**", "**/*prompt*"]
 # Instructions for coding agents: a way to inject orders, so they are read too.
 AGENT_FILES = ["**/AGENTS.md", "**/CLAUDE.md", "**/GEMINI.md", "**/SKILL.md", ".claude/**", ".cursor/**", ".codex/**",
                ".agents/**", ".opencode/**", ".github/agents/**", ".github/copilot-instructions.md", "**/.cursorrules"]
+LOADED_BY_AGENTS = ["**/AGENTS.md", "**/CLAUDE.md", "**/CLAUDE.local.md", "**/GEMINI.md", "**/.mcp.json", "**/.claude/**",
+                    "**/.cursor/**", "**/.cursorrules", "**/.codex/**", "**/.opencode/**", "**/opencode.json*",
+                    "**/.agents/skills/**", ".github/copilot-instructions.md", ".github/agents/**"]
 TEXT_EXT = {".md", ".mdx", ".mdc", ".txt"}
-# Data that may be real (people, customers): never given to a model without the user's agreement.
-DATA_EXT = {".tfvars", ".csv", ".tsv", ".jsonl", ".ndjson", ".dump", ".ldif", ".har"}
-RX_DATA_PATH = re.compile(r"(?i)(^|/)(data|datasets?|seeds?|dumps?|exports?|backups?)/|(^|[/._-])(seeds?|dump|export|backup)([._-][^/]*)?$")
-DATA_MIN_BYTES = 200_000  # a JSON or XML file this large is data, wherever it is
 DOC_GLOBS = ["docs/**", "**/docs/**", "LICENSE*", "CHANGELOG*", "**/CHANGELOG*"]
 
 SERVICES = {
@@ -87,10 +86,14 @@ RX_ROUTE = re.compile(r"""\bpath\s*[=:]\s*\{?\s*["'`]([^"'`\s]{1,200})["'`]""")
 RX_API = re.compile(r"""\b(?:app|router|server|api|route|fastify)\.(get|post|put|patch|delete|all)\(\s*["'`]([^"'`\s]{1,200})["'`]""", re.I)
 RX_PY_API = re.compile(r"""@\w+\.(get|post|put|patch|delete|route)\(\s*["']([^"'\s]{1,200})["']""", re.I)
 RX_NEXT_METHOD = re.compile(r"\bexport\s+(?:async\s+)?(?:function|const)\s+(GET|POST|PUT|PATCH|DELETE)\b")
-RX_TABLE = re.compile(r"""(?i)\bcreate\s+table\s+(?:if\s+not\s+exists\s+)?((?:["\w]+\.)?["\w]+)""")
-RX_DROP_TABLE = re.compile(r"""(?i)\bdrop\s+table\s+(?:if\s+exists\s+)?((?:["\w]+\.)?["\w]+(?:\s*,\s*(?:["\w]+\.)?["\w]+)*)""")
-RX_RLS = re.compile(r"""(?i)\balter\s+table\s+(?:if\s+exists\s+)?(?:only\s+)?((?:["\w]+\.)?["\w]+)\s+(enable|disable)\s+row\s+level\s+security""")
-RX_POLICY = re.compile(r"""(?i)\b(create|drop)\s+policy\s+(?:if\s+exists\s+)?("[^"]+"|\w+)\s+on\s+((?:["\w]+\.)?["\w]+)""")
+_ID = r'(?:"(?:[^"]|"")+"|\w+)'
+_NAME = rf"({_ID}(?:\s*\.\s*{_ID})?)"
+RX_NAME = re.compile(_NAME)
+RX_TABLE = re.compile(rf"(?i)\bcreate\s+table\s+(?:if\s+not\s+exists\s+)?{_NAME}")
+RX_DROP_TABLE = re.compile(rf"(?i)\bdrop\s+table\s+(?:if\s+exists\s+)?({_NAME}(?:\s*,\s*{_NAME})*)")
+RX_RENAME = re.compile(rf"(?i)\balter\s+table\s+(?:if\s+exists\s+)?(?:only\s+)?{_NAME}\s+rename\s+to\s+({_ID})")
+RX_RLS = re.compile(rf"(?i)\balter\s+table\s+(?:if\s+exists\s+)?(?:only\s+)?{_NAME}\s+(enable|disable)\s+row\s+level\s+security")
+RX_POLICY = re.compile(rf"(?i)\b(create|drop)\s+policy\s+(?:if\s+exists\s+)?({_ID})\s+on\s+{_NAME}")
 RX_SECDEF = re.compile(r"(?i)\bsecurity\s+definer\b")
 RX_ENV = [re.compile(r"\bprocess\.env\.([A-Z][A-Z0-9_]{2,})"),
           re.compile(r"\bimport\.meta\.env\.([A-Z][A-Z0-9_]{2,})"),
@@ -131,15 +134,6 @@ def deployed(path: str) -> bool:
         return False
     return (_file_api(path) is not None or _file_route(path) is not None
             or bool(re.match(r"supabase/functions/[^/_][^/]*/", path)))
-
-
-def is_data(path: str, size: int = 0) -> bool:
-    ext = Path(path).suffix.lower()
-    if ext in DATA_EXT:
-        return True
-    if ext not in (".json", ".sql", ".xml") or aplib.match_any(path, ["**/migrations/**", "**/migration/**"]):
-        return False
-    return bool(RX_DATA_PATH.search(path)) or (ext != ".sql" and size > DATA_MIN_BYTES)
 
 
 def classify(path: str, ai_globs: list[str] | None = None) -> str:
@@ -250,9 +244,9 @@ def scan(root: Path, policy: dict, ai_globs: list[str] | None = None,
         if aplib.is_secret_file(rel):
             exclude(rel, "environment, key or credentials file: only the secret scan reads it", withheld=True)
             continue
-        if not include_data and is_data(rel, size):
+        if not include_data and aplib.is_data(rel, size):
             exclude(rel, "data file, not given to a model without the user's agreement",
-                    source and Path(rel).suffix.lower() not in DATA_EXT - {".tfvars"}, withheld=True)
+                    source and Path(rel).suffix.lower() not in aplib.DATA_EXT - {".tfvars"}, withheld=True)
             continue
         if size > max_bytes:
             exclude(rel, f"too large to be read in full ({size} bytes > {max_bytes})", source)
@@ -425,8 +419,8 @@ def route(files: list[dict], policy: dict, review_policy: dict, known_agents: se
 # --------------------------------------------------------------------------- #
 def _ident(name: str) -> str:
     """Qualified name as PostgreSQL stores it: an unquoted identifier is folded to lower case."""
-    name = ".".join(p.strip('"') if p.startswith('"') else p.lower() for p in name.split("."))
-    return name if "." in name else f"public.{name}"
+    parts = [p[1:-1].replace('""', '"') if p.startswith('"') else p.lower() for p in re.findall(_ID, name)]
+    return ".".join(parts if len(parts) > 1 else ["public", *parts])
 
 
 PAGES_ROUTERS = {"next", "nuxt", "astro", "gatsby"}  # frameworks where pages/ is the router
@@ -465,11 +459,12 @@ RX_DOWN = re.compile(r"^[ \t]*--[ \t]*(?:migrate:down|\+\w+[ \t]+down)\b.*?(?=^[
 
 
 def sql_events(text: str) -> list[tuple[int, str, str, str]]:
-    """(position, event, table, policy name) of a SQL file, in the order of the statements."""
+    """(position, event, table, policy name or new name of the table) of a SQL file, in the order of the statements."""
     text = RX_DOWN.sub(lambda m: " " * len(m.group(0)), text)
-    text = re.sub(r"--[^\n]*|/\*.*?\*/", lambda m: " " * len(m.group(0)), text, flags=re.S)
+    text = aplib.blank_sql_comments(text)
     ev = [(m.start(), "create", _ident(m.group(1)), "") for m in RX_TABLE.finditer(text)]
-    ev += [(m.start(), "drop", _ident(t.strip()), "") for m in RX_DROP_TABLE.finditer(text) for t in m.group(1).split(",")]
+    ev += [(m.start(), "drop", _ident(t), "") for m in RX_DROP_TABLE.finditer(text) for t in RX_NAME.findall(m.group(1))]
+    ev += [(m.start(), "rename", _ident(m.group(1)), _ident(m.group(2)).partition(".")[2]) for m in RX_RENAME.finditer(text)]
     ev += [(m.start(), f"rls-{m.group(2).lower()}", _ident(m.group(1)), "") for m in RX_RLS.finditer(text)]
     ev += [(m.start(), f"policy-{m.group(1).lower()}", _ident(m.group(3)), m.group(2).strip('"')) for m in RX_POLICY.finditer(text)]
     return sorted(ev)
@@ -527,6 +522,15 @@ def inventory(files: list[dict], excluded: list[dict], deps: set[str]) -> dict:
                     created.pop(table, None)
                     policies.pop(table, None)
                     rls.discard(table)
+                elif event == "rename":
+                    new = f"{table.partition('.')[0]}.{policy}"
+                    if table in created:
+                        created[new] = created.pop(table)
+                    if table in policies:
+                        policies[new] = policies.pop(table)
+                    if table in rls:
+                        rls.remove(table)
+                        rls.add(new)
                 elif event == "rls-enable":
                     rls.add(table)
                 elif event == "rls-disable":
@@ -535,7 +539,7 @@ def inventory(files: list[dict], excluded: list[dict], deps: set[str]) -> dict:
                     policies.setdefault(table, set()).add(policy)
                 else:
                     policies.get(table, set()).discard(policy)
-            secdef += len(RX_SECDEF.findall(text))
+            secdef += len(RX_SECDEF.findall(aplib.blank_sql_comments(text)))
         if kind != "test":
             for rx in RX_ENV:
                 for m in rx.finditer(text):
@@ -578,6 +582,7 @@ def inventory(files: list[dict], excluded: list[dict], deps: set[str]) -> dict:
 
 # --------------------------------------------------------------------------- #
 def build(root: Path, live: bool = False, commit: str | None = None, include_data: bool = False) -> dict:
+    commit = aplib.commit_sha(root, commit or "HEAD")
     paths = aplib.audit_paths(root)
     policy = aplib.load_yaml(paths["audit_policy"])
     review_policy = aplib.load_review_policy(paths)
@@ -603,9 +608,17 @@ def build(root: Path, live: bool = False, commit: str | None = None, include_dat
     return {
         "schema": "app-map/1",
         "policy_version": int(policy.get("version", 1)),
-        "commit_sha": commit or aplib.head_sha(root),
+        "commit_sha": commit,
         "live": bool(live),
         "data_included": bool(include_data),
+        # data files, given to the reviewers or not; then test data, always given
+        "data_files": sorted([f["path"] for f in files if aplib.is_data(f["path"], f["bytes"])]
+                             + [e["path"] for e in excluded if e["reason"].startswith("data file")]),
+        "test_data": sorted(f for f in in_lots if Path(f).suffix.lower() in (".json", ".sql", ".xml", ".yaml", ".yml")
+                            and aplib.is_test_path(f)),
+        # files that a coding tool may load by itself as orders when it is started in this repository
+        "agent_files": sorted(p for p in [f["path"] for f in files] + [e["path"] for e in excluded]
+                              if aplib.match_any(p, LOADED_BY_AGENTS)),
         "summary": {
             "files_tracked": len(files) + len(excluded),
             "files_to_read": len(in_lots),
@@ -666,14 +679,20 @@ def to_markdown(m: dict) -> str:
         lots = [lot for lot in m["lots"] if lot["agent"] == agent]
         out.append(f"| `{agent}` | {len(lots)} | {sum(len(lot['files']) for lot in lots)} | "
                    f"{len(m['unassigned'].get(agent, []))} |")
-    fixtures = sorted({f for lot in m["lots"] for f in lot["files"]
-                       if Path(f).suffix.lower() in (".json", ".sql", ".xml", ".yaml", ".yml") and aplib.is_test_path(f)})
+    if m["agent_files"]:
+        out += ["", f"## Consignes pour agents présentes dans le dépôt ({len(m['agent_files'])})", "",
+                "Votre outil a pu les charger comme des ordres dès son démarrage dans ce dossier. Si ce dépôt n'est pas de "
+                "confiance, arrêtez ici et relancez l'audit depuis un outil qui ne les charge pas :", ""]
+        out += [f"- {json.dumps(f, ensure_ascii=False)}" for f in m["agent_files"][:20]]
+        if len(m["agent_files"]) > 20:
+            out.append(f"- … et {len(m['agent_files']) - 20} autres (`agent_files`)")
+    fixtures = m["test_data"]
     if fixtures:
         out += ["", f"## Données de test qui seront lues ({len(fixtures)})", "",
                 "À vérifier avant de lancer les relecteurs : elles ne doivent pas venir de vraies personnes.", ""]
         out += [f"- {json.dumps(f, ensure_ascii=False)}" for f in fixtures[:40]]
         if len(fixtures) > 40:
-            out.append(f"- … et {len(fixtures) - 40} autres (dans `lots`)")
+            out.append(f"- … et {len(fixtures) - 40} autres (`test_data`)")
     withheld = [e for e in m["excluded"] if e.get("withheld")]
     if withheld:
         out += ["", f"## Non attribués aux relecteurs ({len(withheld)})", "",

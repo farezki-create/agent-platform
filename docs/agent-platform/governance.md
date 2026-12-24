@@ -35,9 +35,12 @@ ni substitution) et si chacune de ses options figure dans `shell_options`
 (`permissions-policy.yaml`). Il refuse aussi les fichiers hors du dépôt, les `.env`,
 clés et données retenues, et les connecteurs MCP. Pour une recherche ou un patch, il
 relance la même commande limitée aux noms de fichiers et regarde ceux qui seraient
-affichés. Une commande inoffensive peut donc être refusée : le relecteur la réécrit.
+affichés ; s'il ne peut pas lire cette liste avec certitude, il refuse. Pendant un audit,
+un fichier inconnu de la cartographie (ignoré par git, ou effacé depuis) est jugé
+d'après son nom. Une commande inoffensive peut donc être refusée : le relecteur la réécrit.
 Limites : une valeur recopiée dans un fichier au nom ordinaire n'est pas reconnue, et
-un compte ou une liste de fichiers trouvés renseigne un peu sur un fichier retenu. Il
+un compte ou une liste de fichiers trouvés renseigne un peu sur un fichier retenu ; il
+suppose que `git`, `grep` et `rg` du shell sont ceux du système, pas des alias. Il
 ne remplace pas le retrait des secrets du dépôt.
 Avec Codex, Cursor, Copilot ou OpenCode, les sous-agents peuvent hériter des
 connecteurs de la session : débranchez ceux de production après la collecte de
@@ -75,7 +78,7 @@ Source : `agent-platform/policies/permissions-policy.yaml`.
 | Harnais | Lecture seule imposée par | Shell | Délégation |
 |---|---|---|---|
 | Cursor | `readonly: true` (sous-agent) | restreint par le mode lecture seule de Cursor | `code-reviewer` uniquement |
-| Claude Code | `tools: Read, Grep, Glob, Bash` + `disallowedTools` + hook `PreToolUse` → `guard-readonly.py` (liste blanche, refus de `; && | > $(`…) | liste blanche | `Agent` donné à `code-reviewer` seulement |
+| Claude Code | `tools: Read, Grep, Glob, Bash` + `disallowedTools` + hook `PreToolUse` → `guard-readonly.py` (liste blanche, refus de `;`, `&&`, `>`, `$`… ; `|` accepté entre commandes de la liste) | liste blanche | `Agent` donné à `code-reviewer` seulement |
 | Codex | `--sandbox read-only` (CLI / config) ; instructions | sandbox | instructions |
 | GitHub Copilot | `tools: [read, search, execute]` (+ `agent`) | `execute` **n'est pas** en lecture seule : protection par instructions | `agent` pour `code-reviewer` |
 | OpenCode | `permissions` : refus global puis autorisations, `edit`/`webfetch`/`websearch` refusés, shell en liste blanche | liste blanche | `subagent` limité aux Tier 5 |

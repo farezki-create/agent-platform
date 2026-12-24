@@ -326,7 +326,11 @@ class Scores(AuditRepo):
         self.assertEqual(sorted(len(f["sources"]) for f in self.audit()["findings"]), [1, 3])
 
     def test_the_report_says_whether_data_files_were_sent(self):
-        for args, text in (([], "non transmis"), (["--include-data"], "transmis avec accord")):
+        self.deliver(self.map())
+        self.assertEqual(self.audit()["context"]["data"], "aucun repéré")
+        self.repo.write("data/patients.csv", "a,b\n")
+        self.sha = self.repo.commit("data")
+        for args, text in (([], "non attribués aux relecteurs"), (["--include-data"], "attribués aux relecteurs (accord déclaré)")):
             self.deliver(self.map(*args))
             self.assertEqual(self.audit()["context"]["data"], text)
             self.assertIn(f"fichiers de données {text}", (self.dir / "audit.md").read_text())
@@ -726,6 +730,62 @@ class HostileRepository(AuditRepo):
         self.assertNotIn("jean", out)
         self.assertNotIn(FAKE_KEY, out)
 
+    def test_sql_names_comments_and_renames(self):
+        self.repo.write("supabase/migrations/1.sql", """
+            /* old /* note */ create table ghost(id int); */
+            -- it's security definer
+            create table "user-notes"(id int, note text default '-- no comment');
+            alter table "user-notes" enable row level security;
+            create table a(id int); alter table a rename to b; alter table b enable row level security;
+            create table "Gone, really"(id int); drop table "Gone, really", c;
+        """)
+        self.repo.commit("sql")
+        db = self.map()["inventory"]["database"]
+        self.assertEqual([(t["name"], t["rls_enabled"]) for t in db["tables"]], [("public.b", True), ("public.notes", False), ("public.orgs", True), ("public.user-notes", True)])
+        self.assertEqual(db["security_definer_occurrences"], 0)
+
+    def test_names_of_secret_files(self):
+        for name in (".npmrc", ".yarnrc.yml", "infra/terraform.tfstate", "terraform.tfstate.backup", "kubeconfig", "prod-kubeconfig.yaml",
+                     ".docker/config.json", "secrets.yaml", ".env.example.local", ".env.template.production", "app.env.secrets", "example.pem"):
+            self.assertTrue(aplib.is_secret_file(name), name)
+        for name in (".env.example", "example.env", "credentials.sample.json", "app.env.ts", "src/env.ts", "config.json", "secrets.py", "tfstate.md"):
+            self.assertFalse(aplib.is_secret_file(name), name)
+
+    def test_the_map_lists_the_orders_a_tool_may_load(self):
+        for rel in ("CLAUDE.md", "web/.mcp.json", ".claude/settings.json"):
+            self.repo.write(rel, "{}\n")
+        self.repo.commit("agents")
+        self.assertEqual(self.map()["agent_files"], [".claude/settings.json", "CLAUDE.md", "web/.mcp.json"])
+
+    def test_a_secret_in_a_policy_is_removed(self):
+        value = "Zq81" + "hdkw0"
+        for sql in (f"((current_setting('request.headers'::text, true))::json ->> 'x-api-key'::text) = '{value}'::text",
+                    f"(h ->> 'x-secret-token'::text) = '{value}'", f"'{value}' = current_setting('app.webhook_secret'::text)",
+                    f"(share_token)::text <> '{value}'::text", f"token = ANY (ARRAY['a'::text, '{value}'::text])"):
+            self.assertNotIn(value, live_mod.clean_policy(sql, [], {}))
+        self.assertIn("'x-api-key'", live_mod.clean_policy("(h ->> 'x-api-key') = 'v'", [], {}))
+        self.assertEqual(live_mod.clean_policy("status = 'open'", [], {}), "status = 'open'")
+
+    def test_the_limit_keeps_the_most_serious_findings(self):
+        op = next(o for o in live_mod.operations(POLICY) if o["id"] == "sql-rls-disabled-tables")
+        rows = [{"schema": "public", "table_name": f"t{i}", "exposed": True, "readable": True, "insertable": False, "writable": i == 9,
+                 "from_extension": False} for i in range(10)]
+        found, matching, error = live_mod.row_findings(op, rows, 3)
+        self.assertEqual((matching, error, [f["severity"] for f in found]), (10, None, ["CRITICAL", "HIGH", "HIGH"]))
+
+    def test_evidence_is_only_deleted_in_an_audit_folder(self):
+        (self.repo.path / "x/live").mkdir(parents=True)
+        (self.repo.path / "x/live/keep.txt").write_text("x")
+        self.assertNotEqual(self.script("live-evidence.py", "--validate", "--dir", "x").returncode, 0)
+        self.assertTrue((self.repo.path / "x/live/keep.txt").exists())
+
+    def test_the_name_of_a_commit_is_never_an_option(self):
+        self.repo.write("README.md", "changed\n")
+        for script in ("detect-impact.py", "run-static-analysis.py"):
+            self.script(script, "--base=--output=stolen")
+            self.script(script, "--base", "HEAD", "--head=--output=stolen")
+        self.assertFalse(list(self.repo.path.rglob("*stolen*")))
+
     def test_trivy_misconfigurations_are_reported(self):
         self.repo.write("infra/main.tf", "resource {}\n")
         self.repo.commit("tf")
@@ -909,8 +969,8 @@ class ProjectAndStaticChecks(AuditRepo):
 class LiveEvidence(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
-        self.dir = Path(self.tmp.name)
-        (self.dir / "live").mkdir()
+        self.dir = Path(self.tmp.name) / ".agent-reports/audit"
+        (self.dir / "live").mkdir(parents=True)
 
     def tearDown(self):
         self.tmp.cleanup()
@@ -938,14 +998,16 @@ class LiveEvidence(unittest.TestCase):
         self.target("supabase")
         self.put("skipped", {"supabase-logs-api": "droit refusé"})
         self.put("sql-rls-disabled-tables", {"id": "sql-rls-disabled-tables", "rows": [
-            {"schema": "public", "table_name": "orders", "exposed": True, "writable": True, "from_extension": False},
-            {"schema": "public", "table_name": "countries", "exposed": True, "writable": False, "from_extension": False},
-            {"schema": "public", "table_name": "spatial_ref_sys", "exposed": True, "writable": True, "from_extension": True},
-            {"schema": "public", "table_name": "internal", "exposed": False, "writable": False, "from_extension": False}]})
+            {"schema": "public", "table_name": "orders", "exposed": True, "readable": True, "insertable": True, "writable": True, "from_extension": False},
+            {"schema": "public", "table_name": "countries", "exposed": True, "readable": True, "insertable": False, "writable": False, "from_extension": False},
+            {"schema": "public", "table_name": "contact_form", "exposed": True, "readable": False, "insertable": True, "writable": False, "from_extension": False},
+            {"schema": "public", "table_name": "spatial_ref_sys", "exposed": True, "readable": True, "insertable": True, "writable": True, "from_extension": True},
+            {"schema": "public", "table_name": "internal", "exposed": False, "readable": False, "insertable": False, "writable": False, "from_extension": False}]})
         rep = self.validate()
         self.assertEqual([(f["title"], f["severity"], f["finding_type"]) for f in rep["findings"]],
                          [("Table public.orders sans Row Level Security en production", "CRITICAL", "CONFIRMED"),
-                          ("Table public.countries lisible par l'API sans Row Level Security", "HIGH", "POTENTIAL")])
+                          ("Table public.countries lisible par l'API sans Row Level Security", "HIGH", "POTENTIAL"),
+                          ("Table public.contact_form : insertion par l'API sans Row Level Security", "MEDIUM", "POTENTIAL")])
         checks = {c["name"]: c for c in rep["checks_executed"]}
         self.assertEqual(checks["live-sql-rls-disabled-tables"]["status"], "PASSED")
         self.assertEqual(checks["live-supabase-logs-api"]["details"], "droit refusé")
@@ -1028,8 +1090,10 @@ class LiveEvidence(unittest.TestCase):
         (audit / "live/a.json").write_text("{}")
         (audit / "audit.md").write_text("x")
         cmd = ["python3", str(SCRIPTS / "live-evidence.py"), "--purge", "--dir"]
-        self.assertEqual(run([*cmd, str(self.dir)]).returncode, 3)
-        self.assertTrue((self.dir / "live").exists())
+        other = Path(self.tmp.name) / "other"
+        (other / "live").mkdir(parents=True)
+        self.assertEqual(run([*cmd, str(other)]).returncode, 3)
+        self.assertTrue((other / "live").exists())
         self.assertEqual(run([*cmd, str(audit)]).returncode, 0)
         self.assertEqual([p.name for p in audit.iterdir()], ["audit.md"])
 
@@ -1065,16 +1129,16 @@ class LiveEvidence(unittest.TestCase):
 
     def test_rows_are_never_misread_as_safe(self):
         op = next(o for o in live_mod.operations(POLICY) if o["id"] == "sql-rls-disabled-tables")
-        row = {"schema": "public", "table_name": "t", "writable": False, "from_extension": False}
+        row = {"schema": "public", "table_name": "t", "insertable": False, "writable": False, "from_extension": False}
         for value, n in ((True, 1), ("true", 1), ("t", 1), (False, 0), ("f", 0)):
-            self.assertEqual(live_mod.row_findings(op, [{**row, "exposed": value}], 50)[1:], (n, None))
-        for bad in (row, {**row, "exposed": None}, {**row, "exposed": "oui"}, "x"):
+            self.assertEqual(live_mod.row_findings(op, [{**row, "readable": value}], 50)[1:], (n, None))
+        for bad in (row, {**row, "readable": None}, {**row, "readable": "oui"}, "x"):
             self.assertIsNotNone(live_mod.row_findings(op, [bad], 50)[2])
 
     def test_truncated_findings_are_announced(self):
         self.target("supabase")
         self.put("sql-rls-disabled-tables", {"id": "sql-rls-disabled-tables", "rows": [
-            {"schema": "public", "table_name": f"t{i}", "exposed": True, "writable": True, "from_extension": False} for i in range(60)]})
+            {"schema": "public", "table_name": f"t{i}", "exposed": True, "readable": True, "insertable": True, "writable": True, "from_extension": False} for i in range(60)]})
         rep = self.validate()
         self.assertEqual(len(rep["findings"]), 50)
         self.assertTrue(any("60 constats" in x for x in rep["limitations"]))

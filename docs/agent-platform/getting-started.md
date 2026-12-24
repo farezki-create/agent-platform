@@ -186,6 +186,10 @@ Comment lire le rapport :
   dossier et la présence d'une clé privée : une donnée réelle dans un fichier au nom
   ordinaire (par exemple `tests/fixtures/liste.json`) est lue. La commande nomme les
   données de test transmises : vérifiez-les.
+- Dans un dépôt qui n'est pas de confiance, votre outil peut charger `CLAUDE.md`,
+  `AGENTS.md`, `.claude/` ou `.mcp.json` comme des ordres avant même la commande : la
+  cartographie les liste, mais trop tard pour l'empêcher. Ouvrez d'abord ces fichiers
+  vous-même et gardez les demandes d'autorisation actives.
 - SQLFluff, TFLint et Checkov ne sont pas lancés pendant un audit : ils chargent la
   configuration du dépôt, qui peut désigner du code à exécuter.
 - Seul le `package-lock.json` de la racine est contrôlé pour les vulnérabilités

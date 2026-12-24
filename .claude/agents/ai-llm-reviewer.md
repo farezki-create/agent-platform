@@ -10,7 +10,7 @@ skills:
   - observability
 hooks:
   PreToolUse:
-    - matcher: "Bash|Read|Grep|Write|Edit|MultiEdit|NotebookEdit|mcp__.*"
+    - matcher: "Bash|Read|Grep|Glob|Write|Edit|MultiEdit|NotebookEdit|mcp__.*"
       hooks:
         - type: command
           command: "python3 \"$CLAUDE_PROJECT_DIR\"/agent-platform/scripts/guard-readonly.py --profile reviewer"

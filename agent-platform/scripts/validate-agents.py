@@ -22,9 +22,11 @@ ID_RX = re.compile(r"^[a-z0-9]+(-[a-z0-9]+)*$")
 NEVER_ALLOWED = {"--output", "--ext-diff", "--textconv", "--no-index", "--open-files-in-pager", "--pre", "--hostname-bin", "--file",
                  "--from-file", "--files0-from", "--contents", "--compress-program", "--search-zip", "--rawfile", "--slurpfile",
                  "--out", "--markdown-out", "--changes-json", "-delete", "-exec", "-execdir", "-ok", "-okdir", "-fprint", "-fprint0",
-                 "-fprintf", "-fls", "-O"}
-NEVER_ALLOWED_FOR = {"sort": {"-o", "-T"}, "grep": {"-f"}, "git grep": {"-f"}, "rg": {"-f", "-z", "--passthru"}, "jq": {"-f", "-L"},
-                     "git status": {"-v"}, "git diff": {"-C"}, "git log": {"-C"}, "git show": {"-C"}, "tail": {"-f", "-F"}}
+                 "-fprintf", "-fls", "-O", "--null", "--null-data", "--follow", "--today"}
+NEVER_ALLOWED_FOR = {"sort": {"-o", "-T"}, "grep": {"-f", "-z", "-Z", "--color", "--colour"}, "git grep": {"-f", "-z", "--color"},
+                     "rg": {"-f", "-z", "--passthru", "-p", "--pretty", "-0", "--color"}, "jq": {"-f", "-L"},
+                     "git status": {"-v"}, "git diff": {"-C", "--color"}, "git log": {"-C", "-L", "--color"},
+                     "git show": {"-C", "-L", "--color", "--all", "--branches", "--tags", "--remotes"}, "tail": {"-f", "-F"}}
 MANDATORY = {"code-reviewer", "security-reviewer"}
 MODES = {"review", "audit"}
 

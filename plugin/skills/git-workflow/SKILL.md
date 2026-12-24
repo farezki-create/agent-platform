@@ -27,7 +27,7 @@ Bonnes pratiques Git : périmètre d'une revue (base, merge-base, SHA), branches
 ## Instructions opérationnelles
 
 1. Adapter au dépôt : `python3 "${CLAUDE_PLUGIN_ROOT}/scripts/detect-stack.py" --markdown` (gestionnaire de paquets, commandes de lint/typecheck/tests, base de données, infrastructure, règles agentiques existantes).
-2. Périmètre de revue : `SHA=$(git rev-parse HEAD)`, `BASE=$(git merge-base HEAD origin/<défaut>)`, diff `BASE...SHA` (trois points).
+2. Périmètre de revue : `git rev-parse HEAD` donne le SHA, `git merge-base HEAD origin/<défaut>` la base, puis `git diff origin/<défaut>...HEAD` (trois points). Commandes simples, sans variable ni `$(…)` : le garde-fou des relecteurs les refuse.
 3. Signale les changements non commités : ils sont hors périmètre du rapport.
 4. Fichiers renommés et supprimés : `git diff --name-status -M` ; ils comptent pour le routage.
 5. Commits (agents de développement) : atomiques, message conventionnel (`type(scope): sujet`), un commit = un changement cohérent.

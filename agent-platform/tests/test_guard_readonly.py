@@ -1,7 +1,9 @@
 """Technical read-only enforcement for review agents (hook guard)."""
 import json
+import shutil
 import tempfile
 import unittest
+import unittest.mock
 from pathlib import Path
 
 from helpers import SCRIPTS, SRC, aplib, run
@@ -32,7 +34,7 @@ class WithheldFiles(unittest.TestCase):
         (cls.dir / "link.txt").symlink_to(".env")
         sha = run(["git", "rev-parse", "HEAD"], cwd=cls.dir).stdout.strip()
         cls.write(".agent-reports/audit/app-map.json", json.dumps(
-            {"commit_sha": sha, "excluded": [{"path": "seeds/people.csv", "withheld": True}, {"path": "README.md"}]}))
+            {"commit_sha": sha, "excluded": [{"path": "seeds/people.csv", "withheld": True}, {"path": "README.md"}], "lots": []}))
 
     @classmethod
     def tearDownClass(cls):
@@ -51,7 +53,7 @@ class WithheldFiles(unittest.TestCase):
                     "grep '' .env", f"cat {self.dir}/.env", "git diff HEAD~1 -- certs", "grep -rn KEY . --include=*.key"]:
             with self.subTest(cmd=cmd):
                 self.assertFalse(guard.check_command(cmd, PROFILE, self.dir)[0])
-        for cmd in ["cat src/a.ts", "grep -rn process.env src", "grep -rn KEY . --include=*.ts", "rg KEY src", "rg -t ts KEY", "rg -g '*.ts' KEY",
+        for cmd in ["cat src/a.ts", "grep -rn process.env src", "grep -rn KEY . --include=*.ts", "rg KEY src",
                     "git grep -n KEY -- src", "git grep -n KEY -- '*.ts'", "git grep -l KEY", "grep -rl KEY .", "ls -la", "git ls-files",
                     "find . -name .env", "git status --short", "git diff --stat HEAD~1", "git diff --name-only HEAD~1", "git log --oneline",
                     "git diff HEAD~1 -- src", "git show HEAD:src/a.ts", "git show HEAD -- src/a.ts", "git log -p -- src",
@@ -67,7 +69,7 @@ class WithheldFiles(unittest.TestCase):
         for cmd in ["git diff -p --stat HEAD~1", "git log -p --stat", "git show -p --stat HEAD", "git show HEAD:src/a.ts HEAD",
                     f"git show {env}", f"git show {env[:9]}", f"git diff {env} HEAD:src/a.ts", f"git diff {env}..{self.sha('HEAD:src/a.ts')}",
                     f"git grep KEY {env}", f"git grep KEY {env} -- {env}", f"git grep KEY {seeds}", f"git show {seeds} HEAD", f"git blame {env}",
-                    "git show :.env", "git show :0:.env", "git grep KEY HEAD", "git grep KEY HEAD -- seeds", "git log -L1,1:.env", "git log -p -SKEY",
+                    "git show :.env", "git show :0:.env", "git grep KEY HEAD", "git grep KEY HEAD -- seeds", "git log -L1,1:src/a.ts", "git log -p --follow -- src/a.ts", "git log -p -SKEY",
                     "cat $PWD/.env", 'cat "$PWD/.env"', "cat ~/.ssh/id_rsa", "cat /proc/self/environ", "cat /etc/passwd",
                     "cat ../../etc/hostname", "ls /", "find / -name x", "grep -r x /etc", "git diff /etc/hostname /etc/hosts",
                     "git diff --no-index /etc/hostname src/a.ts", "git diff -- /etc/hostname /etc/hosts", "jq -n env", "jq -n '$ENV.HOME'",
@@ -82,7 +84,7 @@ class WithheldFiles(unittest.TestCase):
         for cmd in ["grep -nE 'a|b;c&d<e>f' src/a.ts", 'grep -n "a|b" src/a.ts', "rg 'foo$' src", 'rg "foo$" src', "grep -rn '$KEY' src",
                     "grep -n " + "x" * 300 + " src/a.ts", f"rg {'x' * 5000} src", "git log --format='%h %s' -3", "git show HEAD:src/a.ts | head -5",
                     "git log --oneline | rg KEY", "find . -name '*.ts' -not -path './node_modules/*'", r"find . \( -name a -o -name b \)",
-                    "cat src/*.ts", "git show HEAD~1:README.md", "git diff HEAD~1 HEAD -- src", "git log -L1,1:src/a.ts", "git grep KEY HEAD~1",
+                    "cat src/*.ts", "git show HEAD~1:README.md", "git diff HEAD~1 HEAD -- src", "git blame -L 1,1 src/a.ts", "git grep KEY HEAD~1",
                     "git show HEAD@{0}:src/a.ts", "git diff --cached", f"cat {self.dir}/src/a.ts", "cat src/none.ts 2>/dev/null | wc -l",
                     "grep -rn --include='*.ts' KEY . 2>&1 | head"]:
             with self.subTest(cmd=cmd[:80]):
@@ -108,11 +110,94 @@ class WithheldFiles(unittest.TestCase):
                    {"file_path": "/etc/passwd"}, {"file_path": str(self.dir / ".git/config")}):
             self.assertFalse(ok("Read", **ti), ti)
         self.assertTrue(ok("Read", file_path=f"{self.dir}/src/a.ts"))
-        for ti in ({}, {"path": ".env"}, {"path": "certs"}, {"glob": "*.{ts,key}"}, {"type": "csv"}):
+        for ti in ({}, {"path": ".env"}, {"path": "certs"}, {"glob": "*.{ts,key}"}, {"type": "csv"},
+                   {"glob": "*.ts,*.key"}, {"glob": "*.{test,server}.{ts,key}"}, {"glob": "s*.{key,ts}"}, {"type": "tf"}, {"type": "json"},
+                   {"glob": "!*.key"}, {"glob": "*.ts !*.key *.csv"}, {"glob": "**"}, {"path": "~/x"}):
             self.assertFalse(ok("Grep", pattern="KEY", output_mode="content", **ti), ti)
-        for ti in ({"path": "src"}, {"glob": "*.ts"}, {"glob": "**/*.{ts,md}"}, {"type": "ts"}):
+        for ti in ({"path": "src"}, {"glob": "*.ts"}, {"glob": "**/*.{ts,md}"}, {"type": "ts"}, {"glob": "src/**/*.ts !*.d.ts"}):
             self.assertTrue(ok("Grep", pattern="KEY", output_mode="content", **ti), ti)
         self.assertTrue(ok("Grep", pattern="KEY"))
+        for ti in ({"pattern": "/etc/*"}, {"pattern": "../*"}, {"pattern": "*", "path": "/etc"}, {"pattern": "~/*"}, {"pattern": "/*"}):
+            self.assertFalse(ok("Glob", **ti), ti)
+        for ti in ({"pattern": "**/*.ts"}, {"pattern": f"{self.dir}/src/*.ts"}, {"pattern": "*.md", "path": str(self.dir)}):
+            self.assertTrue(ok("Glob", **ti), ti)
+
+    def test_the_listing_must_be_certain(self):
+        for cmd in ["grep -rn --color=always KEY .", "grep -rn --colour=always KEY .", "git grep --color=always KEY", "rg --pretty KEY",
+                    "rg -p KEY", "rg --color=always KEY", "grep -rZ KEY .", "grep -rz KEY .", "git grep -z KEY", "rg -0 KEY",
+                    "git diff -U HEAD~1", "git show -U HEAD", "git log -p -S KEY", "git show HEAD:src/a.ts --all", "git show HEAD:src/a.ts --branches",
+                    "git show --all", "git show HEAD:src HEAD", "git show HEAD:src/a.ts -- .", "git log --format=%G?", "git show --pretty=%h%GG",
+                    "cat ./**/server.key", "cat ./**/.env*", "cat cer*/**", "cat ./nothing*", "grep KEY certs", "grep KEY src",
+                    "grep -rn KEY src none", "git grep KEY nothere -- src"]:
+            with self.subTest(cmd=cmd):
+                self.assertFalse(guard.check_command(cmd, PROFILE, self.dir)[0])
+        for cmd in ["git diff -U0 HEAD~1 -- src", "git log -SKEY --oneline", "git log -n 3 --oneline", "git show HEAD:src", "git show HEAD:src/a.ts HEAD:src/b.ts"]:
+            with self.subTest(cmd=cmd):
+                self.assertEqual(guard.check_command(cmd, PROFILE, self.dir), (True, "allowed"))
+
+    @unittest.skipUnless(shutil.which("rg"), "ripgrep not installed")
+    def test_filters_of_ripgrep(self):
+        for cmd in ("rg -t ts KEY", "rg -g '*.ts' KEY"):
+            self.assertEqual(guard.check_command(cmd, PROFILE, self.dir), (True, "allowed"))
+
+    def test_without_ripgrep_a_filter_is_not_trusted(self):
+        real = guard._run
+        with unittest.mock.patch.object(guard, "_run", lambda cwd, argv: None if argv[0] == "rg" else real(cwd, argv)):
+            self.assertFalse(guard.check_command("rg -t ts KEY", PROFILE, self.dir)[0])
+            self.assertTrue(guard.check_command("rg KEY src", PROFILE, self.dir)[0])
+
+    def test_a_listing_with_strange_names_is_refused(self):
+        real = guard._run
+        for answer in ((0, "\x1b[35msrc/a.ts\x1b[m\0"), (0, "src/gone.ts\0"), (2, ""), (0, "src/\ufffd.ts\0")):
+            with unittest.mock.patch.object(guard, "_run", lambda cwd, argv, a=answer: a if argv[0] == "grep" else real(cwd, argv)):
+                self.assertFalse(guard.check_command("grep -rn KEY src", PROFILE, self.dir)[0], answer)
+
+    def test_tool_outputs_of_this_session_only(self):
+        with tempfile.TemporaryDirectory() as home, unittest.mock.patch.object(guard.Path, "home", lambda: Path(home)):
+            for session in ("mine", "other"):
+                f = Path(home) / f".claude/projects/p/{session}/tool-results/x.txt"
+                f.parent.mkdir(parents=True)
+                f.write_text("x")
+                ok = guard.decide({"tool_name": "Read", "tool_input": {"file_path": str(f)}, "cwd": str(self.dir), "session_id": "mine"}, PROFILE)[0]
+                self.assertEqual(ok, session == "mine")
+
+    def test_data_files_the_map_does_not_know(self):
+        with tempfile.TemporaryDirectory() as d:
+            top = Path(d).resolve()
+            def put(rel, text="KEY,1\n"):
+                (top / rel).parent.mkdir(parents=True, exist_ok=True)
+                (top / rel).write_text(text)
+            def git(*args):
+                run(["git", *args], cwd=top)
+            def ok(cmd):
+                return guard.check_command(cmd, PROFILE, top)[0]
+            for args in (("init", "-q"), ("config", "user.email", "t@example.com"), ("config", "user.name", "t")):
+                git(*args)
+            put("old.csv")
+            put(".gitignore", "exports/\n.agent-reports/\n")
+            put("src/a.ts")
+            put("src/list.json", "[" + "1," * 150_000 + "1]")
+            git("add", "-A")
+            git("commit", "-qm", "a")
+            git("rm", "-q", "old.csv")
+            git("commit", "-qm", "b")
+            put("exports/patients.csv")
+            self.assertTrue(ok("cat exports/patients.csv"))  # no audit here: nobody was asked
+            sha = run(["git", "rev-parse", "HEAD"], cwd=top).stdout.strip()
+            m = {"commit_sha": sha, "data_included": False, "excluded": [{"path": "src/list.json"}], "lots": [{"files": ["src/a.ts"]}]}
+            put(".agent-reports/audit/app-map.json", json.dumps(m))
+            for cmd in ("cat exports/patients.csv", "grep -rn KEY .", "git log -p", "git show HEAD", "git show HEAD~1:old.csv"):
+                self.assertFalse(ok(cmd), cmd)
+            for cmd in ("cat src/a.ts", "cat src/list.json", "cat .agent-reports/audit/app-map.json"):
+                self.assertTrue(ok(cmd), cmd)
+            put(".agent-reports/audit/app-map.json", json.dumps({**m, "data_included": True}))
+            self.assertTrue(ok("cat exports/patients.csv"))
+            put(".agent-reports/audit/app-map.json", json.dumps({**m, "data_included": True, "commit_sha": "0" * 40}))
+            self.assertFalse(ok("cat exports/patients.csv"))  # agreement given for another commit
+            put(".agent-reports/audit/app-map.json", json.dumps({**m, "excluded": [{"path": "src/A.ts", "withheld": True}]}))
+            self.assertFalse(ok("cat src/a.ts"))  # the same file on a disk that ignores case
+            put(".agent-reports/audit/app-map.json", "{")
+            self.assertFalse(ok("cat src/a.ts"))
 
 
 class GuardTests(unittest.TestCase):
@@ -129,13 +214,15 @@ class GuardTests(unittest.TestCase):
     def test_an_unknown_or_shortened_option_is_refused(self):
         for cmd in ["git log --onelin", "git diff --unknown", "git diff --textconv", "sort -T /tmp a", "ls --hyperlink=always", "rg --search-zip x src",
                     "jq -L . x a", "find . -files0-from x", "tail -f AGENTS.md", "git log --format %H", "git log --show-signature",
-                    "python3 -c 1", "python3 agent-platform/scripts/detect-impact.py --changes-json=x"]:
+                    "python3 -c 1", "python3 agent-platform/scripts/detect-impact.py --base=--output=x",
+                    "python3 agent-platform/scripts/detect-impact.py --base --output=x", "python3 agent-platform/scripts/quality-gate.py --today=2020-01-01",
+                    "python3 agent-platform/scripts/quality-gate.py --reports=docs --commit=HEAD", "python3 agent-platform/scripts/detect-impact.py --changes-json=x"]:
             with self.subTest(cmd=cmd):
                 self.assertFalse(self.ok(cmd))
 
     def test_read_commands_allowed(self):
         for cmd in ["git diff HEAD...HEAD", "git log --oneline -5", "git show HEAD:AGENTS.md",
-                    "git diff --stat HEAD~1 | head -50", "grep -rn token src", "rg -n select supabase",
+                    "git diff --stat HEAD~1 | head -50", "grep -rn token docs", "rg -n select docs",
                     "python3 agent-platform/scripts/detect-impact.py --base main", "git diff HEAD 2>/dev/null"]:
             with self.subTest(cmd=cmd):
                 self.assertTrue(self.ok(cmd))
@@ -164,8 +251,8 @@ class GuardTests(unittest.TestCase):
 
     def test_usual_reading_is_not_hindered(self):
         for cmd in ["git log --oneline -SOPEN", "git grep -n -e TODO", "git grep -eTODO -- src", "sort -k2 -t, a", "sort -to a",
-                    "sort | uniq -c", "find . -name '*.ts'", "rg 'foo$' src", "jq '{a: .b}' x.json", 
-                    "ls -la src/*.ts", "python3 agent-platform/scripts/detect-stack.py --markdown", "rg --pretty x"]:
+                    "sort | uniq -c", "find . -name '*.ts'", "rg 'foo$' docs", "jq '{a: .b}' x.json", 
+                    "ls -la ./*.md", "python3 agent-platform/scripts/detect-stack.py --markdown", "rg --heading xyzzy_absent docs"]:
             with self.subTest(cmd=cmd):
                 self.assertTrue(self.ok(cmd), guard.check_command(cmd, PROFILE))
 

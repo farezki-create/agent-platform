@@ -341,11 +341,10 @@ def main(argv: list[str] | None = None) -> int:
         print("internal error, gate output invalid: " + "; ".join(errs), file=sys.stderr)
         return 3
     out = args.out or (args.reports / "quality-gate.json")
-    out.parent.mkdir(parents=True, exist_ok=True)
-    out.write_text(aplib.dump_json(res), encoding="utf-8")
+    aplib.write_output(out, aplib.dump_json(res), root)
     md = to_markdown(res, exc_notes)
     if args.markdown:
-        args.markdown.write_text(md, encoding="utf-8")
+        aplib.write_output(args.markdown, md, root)
     sys.stdout.write(md)
     return int(policy["quality_gate"].get("exit_codes", {}).get(res["verdict"], 1))
 

@@ -535,9 +535,16 @@ def git(root: Path, *args: str, check: bool = True) -> str:
     return proc.stdout
 
 
+def commit_sha(root: Path, ref: str) -> str:
+    """Full SHA of a commit or tag. A name that git would read as an option is refused."""
+    if not ref or ref.startswith("-"):
+        raise RuntimeError(f"not the name of a commit: {ref[:80]!r}")
+    return git(root, "rev-parse", "--verify", "--quiet", ref + "^{commit}").strip()
+
+
 def head_sha(root: Path, ref: str = "HEAD") -> str | None:
     try:
-        return git(root, "rev-parse", ref).strip() or None
+        return commit_sha(root, ref) or None
     except RuntimeError:
         return None
 
@@ -614,6 +621,29 @@ def readonly_sql_errors(sql: str, live_policy: dict) -> list[str]:
     return list(dict.fromkeys(errors))
 
 
+_SQL_SKIP = re.compile(r"'(?:[^']|'')*'|\"(?:[^\"]|\"\")*\"|--[^\n]*|/\*")
+_SQL_MARK = re.compile(r"/\*|\*/")
+
+
+def sql_comment_end(sql: str, pos: int) -> int:
+    """End of the block comment opened just before `pos`: PostgreSQL comments nest."""
+    depth = 1
+    while depth and (mark := _SQL_MARK.search(sql, pos)):
+        depth += 1 if mark.group(0) == "/*" else -1
+        pos = mark.end()
+    return len(sql) if depth else pos
+
+
+def blank_sql_comments(sql: str) -> str:
+    """The same text, comments replaced by spaces (positions are kept)."""
+    out, pos = [], 0
+    while m := _SQL_SKIP.search(sql, pos):
+        end = sql_comment_end(sql, m.end()) if m.group(0) == "/*" else m.end()
+        out += [sql[pos:m.start()], sql[m.start():end] if m.group(0)[0] in "'\"" else " " * (end - m.start())]
+        pos = end
+    return "".join(out) + sql[pos:]
+
+
 # Files that contain tests (shared by the application map and the project checks).
 TEST_GLOBS = ["**/*.test.*", "**/*.spec.*", "**/__tests__/**", "tests/**", "**/tests/**", "test/**",
               "**/test/**", "spec/**", "**/*_spec.rb", "e2e/**", "**/e2e/**", "**/cypress/**",
@@ -621,25 +651,44 @@ TEST_GLOBS = ["**/*.test.*", "**/*.spec.*", "**/__tests__/**", "tests/**", "**/t
 _TEST_CLASS = re.compile(r"(^|/|[a-z0-9_])Tests?\.(java|kt|cs|scala|php)$")  # case matters: Latest.java is not a test
 
 
-# .env.example, credentials.sample.json, example.env: the marker is a whole part of the name, at its end or before
-# the last extension. Not .env.distant, nor template-prod.key.
-_EXAMPLE = re.compile(r"(^|[._-])(examples?|samples?|template|dist|defaults)(\.[a-z0-9]+)?$")
-_ENV_NAME = re.compile(r"\.env(rc)?(\.|$)|.+\.env$|.+\.env\.(?!.*(ts|tsx|js|jsx|mjs|cjs|py|rb|go|php|sh|md|vue)$)")
+# .env.example, example.env: the marker is the last part of the name. Not .env.example.local.
+_ENV_EXAMPLE = re.compile(r"(^|[._-])(examples?|samples?|template|dist|defaults)(\.env)?$")
+# credentials.sample.json: also before the extension of a configuration file. Not example.pem.
+_EXAMPLE = re.compile(r"(^|[._-])(examples?|samples?|template|dist|defaults)(\.(json|ya?ml|toml))?$")
+_ENV_NAME = re.compile(r"\.env(rc)?(\.|$)|.+\.env$|.+\.env\.(?!(.*\.)?(ts|tsx|js|jsx|mjs|cjs|py|rb|go|php|sh|md|vue)$)")
 _SECRET_NAME = re.compile(
-    r".+\.(pem|key|p12|pfx|jks|keystore|ppk|kdbx)$|id_(rsa|dsa|ecdsa|ed25519)$|\.(netrc|pypirc|pgpass|htpasswd)$"
+    r".+\.(pem|key|p12|pfx|jks|keystore|ppk|kdbx)$|id_(rsa|dsa|ecdsa|ed25519)$|\.(netrc|pypirc|pgpass|htpasswd|dockercfg)$"
+    r"|\.npmrc$|\.yarnrc(\.yml)?$|.+\.tfstate(\..+)?$|(.*[._-])?kubeconfig(\..+)?$|(.*[._-])?secrets?\.(json|ya?ml|toml)$"
     r"|(.*[._-])?(service[._-]?account|client[._-]?secret)[\w.-]*\.json$|(.*[._-])?credentials(\.json)?$")
+_SECRET_PATH = re.compile(r"(^|/)(\.docker/config\.json|\.kube/config)$")
 
 
 def is_env_file(path: str) -> bool:
     """A .env file that may hold real values (not .env.example and the like)."""
     name = path.rsplit("/", 1)[-1].lower()
-    return bool(_ENV_NAME.match(name)) and not _EXAMPLE.search(name)
+    return bool(_ENV_NAME.match(name)) and not _ENV_EXAMPLE.search(name)
 
 
 def is_secret_file(path: str) -> bool:
     """.env, private key or credentials file, by its name: never given to a reviewer."""
     name = path.rsplit("/", 1)[-1].lower()
-    return is_env_file(path) or (bool(_SECRET_NAME.match(name)) and not _EXAMPLE.search(name))
+    return is_env_file(path) or bool(_SECRET_PATH.search(path.lower())) \
+        or (bool(_SECRET_NAME.match(name)) and not _EXAMPLE.search(name))
+
+
+# Data that may be real (people, customers): never given to a model without the user's agreement.
+DATA_EXT = {".tfvars", ".csv", ".tsv", ".jsonl", ".ndjson", ".dump", ".ldif", ".har"}
+_DATA_PATH = re.compile(r"(?i)(^|/)(data|datasets?|seeds?|dumps?|exports?|backups?)/|(^|[/._-])(seeds?|dump|export|backup)([._-][^/]*)?$")
+DATA_MIN_BYTES = 200_000  # a JSON or XML file this large is data, wherever it is
+
+
+def is_data(path: str, size: int = 0) -> bool:
+    ext = Path(path).suffix.lower()
+    if ext in DATA_EXT:
+        return True
+    if ext not in (".json", ".sql", ".xml") or match_any(path, ["**/migrations/**", "**/migration/**"]):
+        return False
+    return bool(_DATA_PATH.search(path)) or (ext != ".sql" and size > DATA_MIN_BYTES)
 
 
 def is_test_path(path: str) -> bool:

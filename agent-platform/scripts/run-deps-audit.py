@@ -2,8 +2,7 @@
 """Known vulnerabilities of the locked npm dependencies (`npm audit`).
 
 Audit only, run by the main agent. This is a separate script on purpose: it
-uses the network, so it must not be reachable from run-static-analysis.py,
-which review agents (no network) are allowed to run.
+uses the network, and the other scripts do not. Review agents may run neither.
 
 The audited repository is untrusted. npm reads the `.npmrc` of the directory
 it runs in and expands ${VARIABLES} in it, so running it inside the repository

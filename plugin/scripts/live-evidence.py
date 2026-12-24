@@ -319,8 +319,6 @@ def row_findings(op: dict, rows: list, limit: int) -> tuple[list[dict], int, str
         if not tpl:
             continue
         matching += 1
-        if len(out) >= limit:
-            continue
         f = {"severity": tpl["severity"], "category": tpl["category"],
              "title": tpl["title"].format_map(_Blank({k: str(v) for k, v in row.items()}))[:300],
              "evidence": f"{op['id']} : {json.dumps(row, ensure_ascii=False, default=str)}"[:1000],
@@ -330,16 +328,14 @@ def row_findings(op: dict, rows: list, limit: int) -> tuple[list[dict], int, str
             if tpl.get(key):
                 f[key] = tpl[key]
         out.append(f)
-    return out, matching, None
+    out.sort(key=lambda f: aplib.SEVERITIES.index(f["severity"]))  # the limit never hides the most serious ones
+    return out[:limit], matching, None
 
 
 _SQL_VALUES = re.compile(r'(?P<name>"(?:[^"]|"")*(?:"|\Z))'
                          r"|(?P<number>(?<![\w$.])\d+(?:\.\d+)?(?:[eE][+-]?\d+)?\b)"
                          r"|/\*|--[^\n]*|\b[eE]'(?:[^'\\]|\\.|'')*(?:'|\Z)"
                          r"|'(?:[^']|'')*(?:'|\Z)|\$(?P<tag>[A-Za-z_]\w*)?\$.*?(?:\$(?P=tag)\$|\Z)", re.S)
-
-
-_COMMENT_MARK = re.compile(r"/\*|\*/")
 
 
 def without_values(sql: str) -> str:
@@ -349,12 +345,7 @@ def without_values(sql: str) -> str:
         out.append(sql[pos:m.start()])
         pos = m.end()
         if m.group(0) == "/*":  # PostgreSQL comments nest
-            depth = 1
-            while depth and (mark := _COMMENT_MARK.search(sql, pos)):
-                depth += 1 if mark.group(0) == "/*" else -1
-                pos = mark.end()
-            if depth:
-                pos = len(sql)
+            pos = aplib.sql_comment_end(sql, pos)
             out.append(" ")
         elif m.group("name"):
             out.append(m.group(0))
@@ -363,14 +354,17 @@ def without_values(sql: str) -> str:
     return "".join(out) + sql[pos:]
 
 
-# In a policy, `token = column` compares names: only a quoted value may be a secret.
+# A policy that speaks of a secret: every quoted value goes, except the names of a setting or of a JSON key.
 _POLICY_COLUMNS = ("qual", "with_check")
-_POLICY_SECRET = re.compile(r"((?:password|passwd|secret|token|api_?key)\w{0,60}[\w\s():\"]{0,40}=\s{0,5}\(?)'(?:[^']|'')*'", re.I)
+_POLICY_SECRET = re.compile(r"password|passwd|secret|token|api[_-]?key|signature|hmac|webhook|request\.header|[\"']x-", re.I)
+_POLICY_VALUE = re.compile(r"(?P<name>(?:->>?|#>>?|current_setting\()\s*)?[eE]?'(?:[^']|'')*'")
 
 
 def clean_policy(sql: str, patterns: list, redactions: dict) -> str:
     out = aplib.scrub(sql, [p for p in patterns if p[0] != "assigned-secret"], redactions)
-    return _POLICY_SECRET.sub(r"\1'<secret>'", out)
+    if not _POLICY_SECRET.search(out):
+        return out
+    return _POLICY_VALUE.sub(lambda m: m.group(0) if m.group("name") else "'<secret>'", out)
 
 
 def _read_json(path: Path, max_bytes: int):
@@ -414,10 +408,17 @@ def confirmed_target(live_dir: Path, live: dict, max_bytes: int) -> dict | None:
     }
 
 
+def check_audit_dir(audit_dir: Path) -> None:
+    """Files are deleted in <dir>/live: only in the folder of an audit."""
+    if ".agent-reports" not in audit_dir.resolve().parts:
+        raise SystemExit(f"refused: {audit_dir} is not inside .agent-reports")
+
+
 def purge(audit_dir: Path) -> int:
     """Delete the evidence folder (not the reports). Number of files removed."""
     live_dir = audit_dir / "live"
     aplib.check_output_path(live_dir)
+    check_audit_dir(audit_dir)
     if live_dir.is_symlink() or not live_dir.is_dir():
         return 0
     n = sum(1 for p in live_dir.rglob("*") if not p.is_dir())
@@ -446,6 +447,7 @@ def _validate(audit_dir: Path, policy: dict, security_policy: dict, commit: str 
     max_bytes = int(live.get("max_evidence_bytes", 500_000))
     limit = int(live.get("max_findings_per_query", 50))
     aplib.check_output_path(live_dir)
+    check_audit_dir(audit_dir)
     keep: dict[str, object] = {}  # file name -> cleaned content; everything else is deleted
 
     def clean(value):

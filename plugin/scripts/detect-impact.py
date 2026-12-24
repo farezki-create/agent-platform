@@ -81,7 +81,9 @@ def collect_git_changes(root: Path, base: str | None, head: str | None,
     if staged:
         rng = ["--cached"]
     elif base:
-        rng = [f"{base}...{head or 'HEAD'}"] if head else [base]
+        # full SHA only: a name such as --output=x would be an option for git
+        base = aplib.commit_sha(root, base)
+        rng = [f"{base}...{aplib.commit_sha(root, head)}"] if head else [base]
     else:
         rng = ["HEAD"]
     names = aplib.git(root, "diff", "--name-status", "-z", "-M", *rng)
@@ -269,7 +271,7 @@ def main(argv: list[str] | None = None) -> int:
     text = aplib.dump_json(result)
     if args.out:
         args.out.parent.mkdir(parents=True, exist_ok=True)
-        args.out.write_text(text, encoding="utf-8")
+        aplib.write_output(args.out, text, root)
         print(f"required agents: {', '.join(result['required_agents'])}", file=sys.stderr)
     else:
         sys.stdout.write(text)
