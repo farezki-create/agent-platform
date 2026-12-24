@@ -114,7 +114,8 @@ Puis relire et committer les fichiers ajoutés via une PR normale.
    - lance `detect-impact.py` et `run-static-analysis.py` ;
    - délègue au sous-agent `code-reviewer`, qui lance en parallèle les
      sous-agents Tier 5 requis ;
-   - enregistre les rapports JSON tels quels (`save-reports.py`) ;
+   - enregistre les rapports JSON sans les modifier ; le script masque les secrets et données
+     personnelles qu'il reconnaît (`save-reports.py`) ;
    - lance `quality-gate.py` et affiche le verdict.
 4. Les rapports sont dans `.agent-reports/` (ignoré par Git).
 
@@ -129,7 +130,6 @@ sous-agents Tier 5. Le Quality Gate est identique dans les deux cas.
 | Claude Code | `/review` (skill `.claude/skills/review`), ou « utilise l'agent code-reviewer » |
 | Codex | `$review` / mention de la skill, ou demander l'agent `code-reviewer` (projet de confiance requis) |
 | GitHub Copilot | sélectionner l'agent `code-reviewer` dans le sélecteur d'agents, ou la skill `review` |
-| OpenCode | `/review` (`.opencode/commands/review.md`) |
 
 ## 4. Commandes
 

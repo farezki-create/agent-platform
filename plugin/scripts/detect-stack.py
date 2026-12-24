@@ -82,8 +82,7 @@ def detect(root: Path) -> dict:
     }
     agentic = {
         "AGENTS.md": has("AGENTS.md"), "CLAUDE.md": has("CLAUDE.md"),
-        "cursor": sorted(str(p.relative_to(root)) for p in (root / ".cursor").rglob("*") if p.is_file())[:50]
-        if has(".cursor") else [],
+        "cursor": sorted(f for f in files if f.startswith(".cursor/"))[:50],
         "skills": sorted({f.split("/")[2] for f in files
                           if f.count("/") >= 3 and f.split("/")[1] == "skills"
                           and f.split("/")[0] in (".agents", ".claude", ".cursor", ".github", ".opencode")}),

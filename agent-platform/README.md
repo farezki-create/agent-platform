@@ -1,8 +1,7 @@
 # agent-platform
 
 Plateforme de revue de code multi-agents hiérarchique, indépendante du
-fournisseur de LLM et du harnais (Cursor, Claude Code, Codex, GitHub Copilot,
-OpenCode). Stdlib Python + PyYAML, aucun framework d'orchestration.
+fournisseur de LLM et du harnais (Cursor, Claude Code, Codex, GitHub Copilot). Stdlib Python + PyYAML, aucun framework d'orchestration.
 
 ```
 agent-platform/

@@ -357,7 +357,8 @@ def without_values(sql: str) -> str:
 # In a policy, a quoted value may be a shared key or an access code, whatever the names around it. Every one goes,
 # except the name of a setting or of a JSON key, the name of a bucket, and these words (roles, states).
 _POLICY_COLUMNS = ("qual", "with_check")
-_POLICY_VALUE = re.compile(r"(?P<name>(?:->>?|#>>?|current_setting\(|\bbucket_id\)?(?:::text)?\s*=)\s*)?"
+_POLICY_VALUE = re.compile(r'(?P<ident>"(?:[^"]|"")*")|'  # a name between quotes may hold an apostrophe
+                           r"(?P<name>(?:->>?|#>>?|current_setting\(|\bbucket_id\)?(?:::text)?\s*=)\s*)?"
                            r"(?P<value>[eE]?'(?:[^']|'')*')|(?<![\w$.])\d{4,}(?![\w$])")
 _POLICY_WORDS = frozenset("""
     anon authenticated service_role postgres supabase_admin aal1 aal2 true false public private admin administrator owner superadmin
@@ -368,7 +369,7 @@ _POLICY_WORDS = frozenset("""
 
 def clean_policy(sql: str, patterns: list, redactions: dict) -> str:
     def value(m: re.Match) -> str:
-        if m.group("name") or m.group("value") and m.group("value").split("'", 1)[1][:-1].lower() in _POLICY_WORDS:
+        if m.group("ident") or m.group("name") or m.group("value") and m.group("value").split("'", 1)[1][:-1].lower() in _POLICY_WORDS:
             return m.group(0)
         redactions["policy-value"] = redactions.get("policy-value", 0) + 1
         return "'<value>'" if m.group("value") else "<number>"

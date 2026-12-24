@@ -25,7 +25,6 @@ import argparse
 import datetime as dt
 import hashlib
 import json
-import os
 import re
 import subprocess
 import sys
@@ -269,6 +268,10 @@ def to_markdown(res: dict, exception_notes: list[str]) -> str:
              f"- Revues requises : {', '.join(f'`{a}`' for a in res['required_agents'])}",
              f"- Anomalies (hors exceptions) : " + ", ".join(f"{k} {v}" for k, v in res["counts"].items()),
              ""]
+    if unread := res.get("unread_files"):
+        names = ", ".join("`" + f.replace("`", "'").replace("\n", " ") + "`" for f in unread[:20])
+        lines += [f"> **À relire par une personne : {len(unread)} fichier(s) modifié(s) que les relecteurs n'ouvrent pas** (données ou secrets possibles) : "
+                  + names + (f" et {len(unread) - 20} autres" if len(unread) > 20 else "") + ". Le verdict ne porte pas sur leur contenu.", ""]
     if res["reasons"]:
         lines += ["## Raisons du verdict", ""]
         lines += [f"- **{r['verdict']}** `{r['code']}` — {r['message']}" for r in res["reasons"]]
@@ -325,6 +328,7 @@ def main(argv: list[str] | None = None) -> int:
     if args.impact and not args.impact.exists():
         print(f"impact file not found: {args.impact}", file=sys.stderr)
     extra: list[str] = []
+    recomputed: dict = {}
     if args.base:
         recomputed = _recompute_impact(root, args.base, args.head or args.commit, args.full)
         extra = recomputed["required_agents"]
@@ -335,16 +339,13 @@ def main(argv: list[str] | None = None) -> int:
         extra = [a["id"] for a in aplib.agents_for(registry, "review")]
 
     res = evaluate(args.reports, args.commit, policy, schema, impact, exceptions, exc_notes, extra)
+    res["unread_files"] = sorted({f for i in (impact or {}, recomputed) for f in i.get("unread_files", [])})
     res["inputs_sha256"] = inputs_digest(args.reports, [args.impact, paths["review_policy"], paths["exceptions"]])
     gate_schema = aplib.load_json(paths["gate_schema"])
     errs = aplib.validate(res, gate_schema)
     if errs:  # programming error: never emit an unvalidated verdict
         print("internal error, gate output invalid: " + "; ".join(errs), file=sys.stderr)
         return 3
-    for given in filter(None, (args.out, args.markdown)):  # a reviewer may start this script: never on another file
-        if ".agent-reports" not in Path(os.path.abspath(given)).parts:
-            print(f"refused: {given} is not in a .agent-reports folder", file=sys.stderr)
-            return 3
     out = args.out or (args.reports / "quality-gate.json")
     aplib.write_output(out, aplib.dump_json(res), root)
     md = to_markdown(res, exc_notes)

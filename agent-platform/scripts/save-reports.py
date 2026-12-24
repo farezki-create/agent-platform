@@ -28,7 +28,8 @@ import aplib  # noqa: E402
 
 AGENT_RX = re.compile(r"^[a-z0-9]+(-[a-z0-9]+)*$")
 RESERVED = {"impact", "quality-gate"}
-TEXTS = {"title", "evidence", "impact", "recommendation", "summary", "details", "limitations"}
+# Names and identifiers: a date or a number in them is not personal data. Secrets are masked there too.
+NAMES = {"agent", "commit_sha", "file", "files", "id", "base", "head", "lot"}
 
 
 def extract_json(text: str):
@@ -70,26 +71,25 @@ def lot_refusal(reports: list, agent: str, lot: int, directory: Path, schema: di
 
 
 def hide_secrets(report) -> int:
-    """Replace, in the texts of a report, what looks like a secret or personal data. Number of replacements.
+    """Replace, everywhere in a report, what looks like a secret or personal data. Number of replacements.
 
     Same masks as repo-read.py: they were written for code, so the code that proves a finding stays.
     """
     counts: dict[str, int] = {}
     masks, patterns = aplib.load_script("repo-read").Masks(), aplib.report_patterns()
 
-    def hide(value):
+    def hide(value, key=""):
+        if isinstance(value, dict):
+            return {k: hide(v, k) for k, v in value.items()}
         if isinstance(value, list):
-            return [hide(v) for v in value]
+            return [hide(v, key) for v in value]
         if not isinstance(value, str):
             return value
         masked = masks.apply("", value)
         counts["masked"] = counts.get("masked", 0) + max(0, masked.count("<masked>") - value.count("<masked>"))
-        return aplib.scrub(masked, patterns, counts)
+        return masked if key in NAMES else aplib.scrub(masked, patterns, counts)
     if isinstance(report, dict):
-        for where in [report, *(f for k in ("findings", "checks_executed") for f in (report.get(k) or [])
-                                if isinstance(report.get(k), list) and isinstance(f, dict))]:
-            for field in TEXTS & set(where):
-                where[field] = hide(where[field])
+        report.update(hide(report))
     return sum(counts.values())
 
 

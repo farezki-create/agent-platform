@@ -297,6 +297,7 @@ def evaluate(audit_dir: Path, app_map: dict, policy: dict, review_policy: dict, 
     packages: dict[tuple, dict] = {}
     unique: list[dict] = []
     by_place: dict[tuple, list[dict]] = {}
+    same_place = 0
     for source, rep in valid:
         for f in rep["findings"]:
             fp = gate.fingerprint(f)
@@ -314,6 +315,7 @@ def evaluate(audit_dir: Path, app_map: dict, policy: dict, review_policy: dict, 
             # reporting two findings on one line means two defects.
             same = merged.get(fp) or next((m for m in here if not reviewers_of(m) & reviewers_of(new)), None)
             # one vulnerable package is one defect, whatever the number of scanners and of advisories
+            same_place += same is not None and fp not in merged
             package = vulnerable_package(source, f)
             if package:
                 same = same or packages.get(package)
@@ -326,6 +328,9 @@ def evaluate(audit_dir: Path, app_map: dict, policy: dict, review_policy: dict, 
             merged[fp] = same  # also when absorbed: another lot may report it again
             if package:
                 packages[package] = same
+    if same_place:
+        limitations.append({"source": "duplicates", "text": f"{same_place} constat(s) regroupé(s) par le script : même ligne et même catégorie "
+                            "qu'un constat d'un autre relecteur. Chaque groupe compte une fois ; tous les titres sont affichés."})
     dup_path = audit_dir / "duplicates.json"
     if dup_path.exists():
         try:

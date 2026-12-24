@@ -96,6 +96,19 @@ def plan(root: Path, stack: dict) -> tuple[dict[str, list[str]], str | None]:
     return commands, blocker
 
 
+# In a command: KEY=value, --token value. A value with $, ` or ( is left: it may run something.
+_GIVEN = re.compile(r"(?i)((?:[\w-]{0,40}(?:key|token|secret|passw(?:or)?d|pwd|credentials?|auth)[\w-]{0,40}=|--[\w-]{0,40}(?:key|token|secret|passw(?:or)?d|pwd)[\w-]{0,40}\s{1,9})[\"']?)"
+                    r"(?![-\"'])([^\s\"'$`();&|<>]{4,})(?=[\s\"';&|]|$)")
+
+
+def shown(text) -> str:
+    """JSON text, in ASCII, without the values that look like a secret: the plan is read by the model."""
+    if not isinstance(text, str):
+        return json.dumps(text)[:300]
+    masked = _GIVEN.sub(r"\1<masked>", aplib.load_script("repo-read").Masks().apply("package.json", text))
+    return json.dumps(masked) + ("   (a value is masked: the user must open the file to see the whole command)" if masked != text else "")
+
+
 def shell_text(root: Path, cmd: list[str]) -> list[str]:
     """What the repository really runs behind `cmd`: the user accepts this text, not the name of a script.
 
@@ -108,7 +121,7 @@ def shell_text(root: Path, cmd: list[str]) -> list[str]:
     except (OSError, ValueError, AttributeError):
         scripts = None
     scripts = scripts if isinstance(scripts, dict) else {}
-    return [f"{name} = {json.dumps(scripts[name])}" for name in (f"pre{cmd[2]}", cmd[2], f"post{cmd[2]}") if name in scripts]
+    return [f"{name} = {shown(scripts[name])}" for name in (f"pre{cmd[2]}", cmd[2], f"post{cmd[2]}") if name in scripts]
 
 
 # Files of the repository that can change the program behind `npm run x`. A value is
@@ -125,7 +138,7 @@ def runner_text(root: Path) -> list[str]:
         except OSError:
             continue
         out.append(f"{name}: read by the package manager, it can change the program that runs these scripts")
-        out += [f"    {m.group(1)} = {json.dumps(m.group(2).strip()[:300])}" for m in RUNNER_KEYS.finditer(text)]
+        out += [f"    {m.group(1)} = {shown(m.group(2).strip()[:300])}" for m in RUNNER_KEYS.finditer(text)]
     return out
 
 

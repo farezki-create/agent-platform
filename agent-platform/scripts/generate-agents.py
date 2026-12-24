@@ -5,7 +5,7 @@ Single source of truth : agent-platform/registry/agents.yaml (+ agents/*.md),
                          agent-platform/policies/permissions-policy.yaml,
                          .agents/skills/*/SKILL.md (descriptions).
 Outputs              : .cursor/agents, .claude/agents, .codex/agents,
-                       .github/agents, .opencode/agents, command files,
+                       .github/agents, command files,
                        workflow skills (.agents/skills/review*, audit), catalogues.
 
 Idempotent. Never overwrites a file that was customised by hand or that it
@@ -25,7 +25,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import aplib  # noqa: E402
 
-HARNESSES = ["cursor", "claude", "codex", "copilot", "opencode"]
+HARNESSES = ["cursor", "claude", "codex", "copilot"]
 MARK_MD = ("<!-- {marker} from agent-platform/registry — do not edit by hand: "
            "edit the registry, then run python3 agent-platform/scripts/generate-agents.py -->")
 MARK_TOML = ("# {marker} from agent-platform/registry — do not edit by hand:\n"
@@ -45,8 +45,6 @@ DELEGATION = {
     "copilot": ("Dans GitHub Copilot, invoque les agents personnalisés {agents} avec l'outil `agent`. "
                 "Si cet outil n'est pas disponible sur la surface utilisée, renvoie la liste des relecteurs "
                 "à lancer à l'utilisateur ou à l'agent principal."),
-    "opencode": ("Dans OpenCode, invoque les sous-agents {agents} avec l'outil `subagent` (sessions "
-                 "enfants exécutées en parallèle)."),
 }
 DELEGATION["claude-plugin"] = DELEGATION["claude"]
 SKILL_LOCATION = {
@@ -54,7 +52,6 @@ SKILL_LOCATION = {
     "claude": ".claude/skills/<skill>/SKILL.md (miroir généré de .agents/skills)",
     "codex": ".agents/skills/<skill>/SKILL.md (découverts nativement par Codex)",
     "copilot": ".agents/skills/<skill>/SKILL.md (découverts nativement par Copilot)",
-    "opencode": ".agents/skills/<skill>/SKILL.md (découverts nativement par OpenCode)",
     "claude-plugin": "skills du plugin `agent-platform` (`agent-platform:<skill>`), préchargés via le champ `skills`",
 }
 PLUGIN_NAME = "agent-platform"
@@ -84,7 +81,6 @@ def skill_description(root: Path, skill: str) -> str:
     return desc.split(". ")[0].rstrip(".") + "."
 
 
-ANY_OPTION = ("repo-read.py", "quality-gate.py")  # for a harness that cannot check options (OpenCode)
 READER_EXAMPLES = [
     "commit HEAD --base origin/main                 # SHA complet, ancêtre commun, changements non commités",
     "diff <BASE> <SHA> --names                      # fichiers modifiés",
@@ -151,14 +147,12 @@ def render_body(root: Path, agent: dict, harness: str, ctx: dict) -> str:
               "Tu lis le dépôt avec **un seul outil**, lancé par le shell ; toute autre commande et tout autre outil de "
               "lecture te sont interdits, même s'ils sont disponibles :", "", "```"]
     lines += [f"python3 agent-platform/scripts/repo-read.py {a}" for a in READER_EXAMPLES]
-    others = ", ".join(f"`{s}`" for s in prof["scripts"] if s != "repo-read.py" and (harness != "opencode" or s in ANY_OPTION))
+    others = ", ".join(f"`{s}`" for s in prof["scripts"] if s != "repo-read.py")
     lines += ["```", "",
               "Une commande par appel, sans le commentaire de l'exemple, sans `|`, `;`, `>`, `$` ni variable ; motif, joker et tout mot inhabituel entre "
               "apostrophes simples (ou guillemets s'il contient une apostrophe). Chemins depuis la racine du dépôt. Une réponse coupée se termine par `[more: …]` : "
               "relance avec le `--skip` indiqué. `repo-read.py --help` donne toutes les options. "
-              + (f"Autres scripts permis : {others}." if others else "Aucun autre script n'est permis.")
-              + (" Dans OpenCode, `$`, `|`, `&`, `;`, `<` et `>` sont refusés même entre apostrophes : cherche plusieurs motifs avec "
-                 "`--regexp='A' --regexp='B'`, et remplace un de ces caractères par `.`." if harness == "opencode" else ""),
+              + (f"Autres scripts permis : {others}." if others else "Aucun autre script n'est permis."),
               "L'outil n'ouvre ni les `.env`, clés, fichiers d'identifiants et fichiers de données (lus seulement dans un audit où l'utilisateur l'a accepté), ni ce que Git ignore, et "
               "remplace par `<masked>` les valeurs qui ressemblent à un secret : une clé écrite en dur se signale donc par son "
               "fichier et sa ligne, sans sa valeur. Un refus ne se contourne pas : note-le dans `limitations`. `repo-read.py files` montre qu'un tel fichier est "
@@ -271,23 +265,6 @@ def render_copilot(root, agent, ctx):
             + render_body(root, agent, "copilot", ctx))
 
 
-def render_opencode(root, agent, ctx):
-    prof = ctx["profiles"][agent["permission_profile"]]
-    rules = [("*", "*", "deny")]
-    rules += [("question", "*", "allow")] + [("skill", s, "allow") for s in agent["skills"]]
-    # A text rule cannot check options: only the scripts that write nothing outside .agent-reports, whatever their options.
-    rules += [("shell", f"python3 agent-platform/scripts/{s} *", "allow") for s in prof["scripts"] if s in ANY_OPTION]
-    rules += [("shell", c, "deny") for c in prof["adapter_deny"]]  # last match wins: denies last
-    rules += [("subagent", a, "allow") for a in agent.get("delegates_to", [])]
-    rules += [("edit", "*", "deny"), ("webfetch", "*", "deny"), ("websearch", "*", "deny")]
-    fm = [f"description: {yaml_str(agent['description'])}",
-          f"mode: {'all' if agent['role'] == 'orchestrator' else 'subagent'}", "permissions:"]
-    for action, resource, effect in rules:
-        fm.append(f"  - {{action: {yaml_str(action)}, resource: {yaml_str(resource)}, effect: {effect}}}")
-    return ("---\n" + "\n".join(fm) + "\n---\n" + MARK_MD.format(marker=aplib.GENERATED_MARKER) + "\n\n"
-            + render_body(root, agent, "opencode", ctx))
-
-
 def render_claude_plugin(root, agent, ctx):
     """Agent file for the Claude Code plugin.
 
@@ -311,7 +288,6 @@ RENDERERS = {
     "claude": (".claude/agents/{id}.md", render_claude),
     "codex": (".codex/agents/{id}.toml", render_codex),
     "copilot": (".github/agents/{id}.agent.md", render_copilot),
-    "opencode": (".opencode/agents/{id}.md", render_opencode),
 }
 
 
@@ -425,7 +401,9 @@ tu ne corriges aucune anomalie dans ce workflow. `D` = `.agent-reports/audit`.
    {ref} avec ce message :
    « mode: audit ; lot: .agent-reports/audit/lots/<agent>--<n>.json ; commit: <SHA> ».
    Lance-les **en parallèle**, par groupes si ton harnais limite le nombre de
-   sous-agents. Lance-les toi-même : aucune délégation imbriquée.
+   sous-agents. Lance-les toi-même : aucune délégation imbriquée. Un relecteur
+   n'est jamais remplacé par un agent général, qui aurait tes outils et tes
+   connecteurs : s'il n'existe pas dans ta session, son lot reste sans rapport.
 7. Enregistrement (sans modifier le contenu) : écris chaque réponse JSON dans
    `D/envelope.json` puis
    `{S}save-reports.py --dir .agent-reports/audit/reports --input .agent-reports/audit/envelope.json --agent <agent> --lot <n>`
@@ -523,6 +501,8 @@ et tu ne corriges aucune anomalie dans ce workflow.
    `{{"reports": [...]}}`. Si ton harnais ne permet pas la délégation imbriquée,
    lance toi-même, **en parallèle**, `{ref('code-reviewer')}` et chaque autre relecteur de
    `required_agents`, puis assemble leurs rapports dans l'enveloppe.
+   Ne remplace jamais un relecteur par un agent général : s'il n'existe pas dans
+   ta session, son rapport manque et le Quality Gate renvoie INCOMPLETE.
 6. Persistance (sans modifier le contenu) : écris la réponse JSON dans
    `.agent-reports/envelope.json` puis
    `python3 agent-platform/scripts/save-reports.py --dir .agent-reports --input .agent-reports/envelope.json`
@@ -535,7 +515,8 @@ et tu ne corriges aucune anomalie dans ce workflow.
 7. Quality Gate (déterministe, fait foi) :
    `python3 agent-platform/scripts/quality-gate.py --reports .agent-reports --commit <SHA> --impact .agent-reports/impact.json --base <BASE> --head <SHA>{full} --markdown .agent-reports/quality-gate.md`
 8. Restitue le contenu de `.agent-reports/quality-gate.md`, puis un résumé des
-   anomalies bloquantes. Le verdict est celui du script.
+   anomalies bloquantes. Le verdict est celui du script. Cite aussi les fichiers
+   modifiés que personne n'a lus, s'il y en a : l'utilisateur doit les relire.
 """
     else:
         agent = ref(cmd["agent"])
@@ -564,11 +545,6 @@ et tu ne corriges aucune anomalie dans ce workflow.
 
 def command_file(cmd: dict, harness: str) -> str:
     mark = MARK_MD.format(marker=aplib.GENERATED_MARKER)
-    if harness == "opencode":
-        return (f"---\ndescription: {yaml_str(cmd['description'])}\n---\n{mark}\n\n"
-                f"Charge le skill `{cmd['id']}` (outil skill) et suis exactement ses étapes.\n\n"
-                + ("Arguments : $ARGUMENTS\n" if cmd["mode"] == "audit"
-                   else "Référence de base éventuelle : $ARGUMENTS\n"))
     return (f"{mark}\n\n# /{cmd['id']}\n\n{cmd['description']}\n\n"
             f"Suis exactement les étapes du skill `{cmd['id']}` "
             f"(`.agents/skills/{cmd['id']}/SKILL.md`). "
@@ -645,15 +621,14 @@ def build_outputs(root: Path, harnesses: list[str]) -> dict[str, str]:
         outputs[f".agents/skills/{cmd['id']}/SKILL.md"] = workflow_skill(cmd, reg["agents"])
         if "cursor" in harnesses:
             outputs[f".cursor/commands/{cmd['id']}.md"] = command_file(cmd, "cursor")
-        if "opencode" in harnesses:
-            outputs[f".opencode/commands/{cmd['id']}.md"] = command_file(cmd, "opencode")
     outputs["docs/agent-platform/agent-catalog.md"] = agent_catalog(reg["agents"], policy, audit_policy)
     outputs["docs/agent-platform/skill-catalog.md"] = skill_catalog(root, skills_reg, reg["agents"])
     return outputs
 
 
 GENERATED_PREFIXES = (".cursor/agents/", ".claude/agents/", ".codex/agents/", ".github/agents/",
-                      ".opencode/agents/", ".cursor/commands/", ".opencode/commands/",
+                      ".cursor/commands/",
+                      ".opencode/agents/", ".opencode/commands/",  # no longer supported: removed when they are ours
                       "docs/agent-platform/agent-catalog.md", "docs/agent-platform/skill-catalog.md")
 
 

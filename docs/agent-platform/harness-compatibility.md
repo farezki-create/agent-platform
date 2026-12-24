@@ -6,19 +6,19 @@ confirmés sont signalés comme tels.
 
 ## Matrice
 
-| Capacité | Cursor | Claude Code | Codex | GitHub Copilot | OpenCode |
-|---|---|---|---|---|---|
-| Instructions projet | `AGENTS.md`, `.cursor/rules/*.mdc` | `CLAUDE.md` (import `@AGENTS.md`) | `AGENTS.md` | `AGENTS.md` | `AGENTS.md` |
-| Sous-agents | `.cursor/agents/*.md` | `.claude/agents/*.md` | `.codex/agents/*.toml` | `.github/agents/*.agent.md` | `.opencode/agents/*.md` |
-| Skills (Agent Skills) | `.agents/skills` natif | miroir `.claude/skills` | `.agents/skills` natif | `.agents/skills` natif | `.agents/skills` natif |
-| Commandes `/review*` | skills + `.cursor/commands` | skills | skills | skills | `.opencode/commands` + skills |
-| Lecture seule technique | `readonly: true` | `tools` + `disallowedTools` + hook | sandbox `read-only` (CLI/config) | partielle (`execute` écrit) | `permissions` |
-| Liste blanche shell | non (mode lecture seule) | oui (hook `guard-readonly.py`) | non (sandbox) | non | oui |
-| Délégation imbriquée | oui (sous-agents directs) | oui (≤ 3 niveaux) | oui (threads, `max_concurrent_threads_per_session`) | oui (outil `agent`) | oui (`subagent`) |
-| Exécution parallèle | oui | oui | oui | non garantie | oui |
-| Modèle par agent | `model: inherit` | `opus` / `sonnet`… | `model_reasoning_effort` | `model` (non fixé) | `model` (non fixé) |
-| CLI non interactive (CI) | non utilisée | `claude -p` ✅ | `codex exec` ✅ | non utilisée | non utilisée |
-| Sortie JSON contrainte | non | `--json-schema` (si présent) | `--output-schema` | non | non |
+| Capacité | Cursor | Claude Code | Codex | GitHub Copilot |
+|---|---|---|---|---|
+| Instructions projet | `AGENTS.md`, `.cursor/rules/*.mdc` | `CLAUDE.md` (import `@AGENTS.md`) | `AGENTS.md` | `AGENTS.md` |
+| Sous-agents | `.cursor/agents/*.md` | `.claude/agents/*.md` | `.codex/agents/*.toml` | `.github/agents/*.agent.md` |
+| Skills (Agent Skills) | `.agents/skills` natif | miroir `.claude/skills` | `.agents/skills` natif | `.agents/skills` natif |
+| Commandes `/review*` | skills + `.cursor/commands` | skills | skills | skills |
+| Lecture seule technique | `readonly: true` | `tools` + `disallowedTools` + hook | sandbox `read-only` (CLI/config) | partielle (`execute` écrit) |
+| Liste blanche shell | non (mode lecture seule) | oui (hook `guard-readonly.py`) | non (sandbox) | non |
+| Délégation imbriquée | oui (sous-agents directs) | oui (≤ 3 niveaux) | oui (threads, `max_concurrent_threads_per_session`) | oui (outil `agent`) |
+| Exécution parallèle | oui | oui | oui | non garantie |
+| Modèle par agent | `model: inherit` | `opus` / `sonnet`… | `model_reasoning_effort` | `model` (non fixé) |
+| CLI non interactive (CI) | non utilisée | `claude -p` ✅ | `codex exec` ✅ | non utilisée |
+| Sortie JSON contrainte | non | `--json-schema` (si présent) | `--output-schema` | non |
 
 ## Écarts et alternatives
 
@@ -75,10 +75,10 @@ exécutions réelles (voir architecture.md, « Tests »).
   n'est garantie que par les instructions ⇒ revue humaine de toute action.
 - Pas de runner CI fourni (pas de CLI non interactive retenue).
 
-### OpenCode
-- Format de permissions V2 (liste ordonnée `{action, resource, effect}`, la
-  dernière règle correspondante l'emporte). Les versions antérieures utilisent
-  un autre format : vérifier votre version.
+### OpenCode (retiré en 1.2.0)
+Ses permissions comparent seulement le texte d'une commande : elles ne peuvent pas garantir
+qu'un relecteur reste en lecture seule. La plateforme n'y installe plus d'agents ; la mise à
+jour supprime les fichiers `.opencode/` qu'elle avait générés et garde ceux que vous avez modifiés.
 
 ## Sources (consultées en décembre 2026)
 
@@ -87,5 +87,4 @@ exécutions réelles (voir architecture.md, « Tests »).
   headless / CLI reference.
 - Codex : documentation custom agents, config, skills, `codex exec`.
 - GitHub Copilot : documentation custom agents et agent skills.
-- OpenCode : opencode.ai/docs — agents, permissions, commands, skills.
 - Standard Agent Skills : agentskills.io.

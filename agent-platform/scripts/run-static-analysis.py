@@ -210,7 +210,8 @@ def run_external(root: Path, changed: list[str], tmp: Path,
     if shutil.which("trivy"):
         # trivy reads trivy.yaml and .trivyignore in the current directory
         p = _run(["trivy", "fs", "--format", "json", "--quiet", "--scanners", "vuln,misconfig",
-                  "." if trusted else str(root)], root if trusted else tmp, env)
+                  # a pom.xml may name servers: not asked when the repository is not trusted
+                  *(["."] if trusted else ["--offline-scan", str(root)])], root if trusted else tmp, env)
         try:
             res = json.loads(p.stdout or "{}")
             n = bad = 0

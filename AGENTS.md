@@ -2,7 +2,7 @@
 ## Plateforme d'agents de revue (agent-platform)
 
 Ce dépôt utilise une architecture multi-agents de revue, indépendante du
-harnais (Cursor, Claude Code, Codex, GitHub Copilot, OpenCode).
+harnais (Cursor, Claude Code, Codex, GitHub Copilot).
 
 - **Commandes** : `/review` (routage automatique), `/review-full` (toutes les
   revues), `/review-security`, `/review-postgresql`, `/review-terraform`, `/review-ai` ;

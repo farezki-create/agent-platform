@@ -35,6 +35,8 @@ et tu ne corriges aucune anomalie dans ce workflow.
    `{"reports": [...]}`. Si ton harnais ne permet pas la délégation imbriquée,
    lance toi-même, **en parallèle**, `code-reviewer` et chaque autre relecteur de
    `required_agents`, puis assemble leurs rapports dans l'enveloppe.
+   Ne remplace jamais un relecteur par un agent général : s'il n'existe pas dans
+   ta session, son rapport manque et le Quality Gate renvoie INCOMPLETE.
 6. Persistance (sans modifier le contenu) : écris la réponse JSON dans
    `.agent-reports/envelope.json` puis
    `python3 agent-platform/scripts/save-reports.py --dir .agent-reports --input .agent-reports/envelope.json`
@@ -47,7 +49,8 @@ et tu ne corriges aucune anomalie dans ce workflow.
 7. Quality Gate (déterministe, fait foi) :
    `python3 agent-platform/scripts/quality-gate.py --reports .agent-reports --commit <SHA> --impact .agent-reports/impact.json --base <BASE> --head <SHA> --markdown .agent-reports/quality-gate.md`
 8. Restitue le contenu de `.agent-reports/quality-gate.md`, puis un résumé des
-   anomalies bloquantes. Le verdict est celui du script.
+   anomalies bloquantes. Le verdict est celui du script. Cite aussi les fichiers
+   modifiés que personne n'a lus, s'il y en a : l'utilisateur doit les relire.
 
 ## Règles
 

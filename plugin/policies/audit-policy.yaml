@@ -510,8 +510,9 @@ live:
             effort: S
         - id: sql-tables-without-primary-key
           what: "Tables sans clé primaire."
-          sql: "select n.nspname as schema, c.relname as table_name from pg_class c join pg_namespace n on n.oid = c.relnamespace where c.relkind in ('r', 'p') and not c.relispartition and n.nspname = 'public' and not exists (select 1 from pg_constraint k where k.conrelid = c.oid and k.contype = 'p') order by 1, 2"
+          sql: "select n.nspname as schema, c.relname as table_name, exists (select 1 from pg_depend d where d.classid = 'pg_class'::regclass and d.objid = c.oid and d.deptype = 'e') as from_extension from pg_class c join pg_namespace n on n.oid = c.relnamespace where c.relkind in ('r', 'p') and not c.relispartition and n.nspname = 'public' and not exists (select 1 from pg_constraint k where k.conrelid = c.oid and k.contype = 'p') order by 1, 2"
           finding:
+            where: {from_extension: false}
             severity: MEDIUM
             category: database
             finding_type: CONFIRMED

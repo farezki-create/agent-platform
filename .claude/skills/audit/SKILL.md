@@ -98,7 +98,9 @@ tu ne corriges aucune anomalie dans ce workflow. `D` = `.agent-reports/audit`.
    `<agent>` avec ce message :
    « mode: audit ; lot: .agent-reports/audit/lots/<agent>--<n>.json ; commit: <SHA> ».
    Lance-les **en parallèle**, par groupes si ton harnais limite le nombre de
-   sous-agents. Lance-les toi-même : aucune délégation imbriquée.
+   sous-agents. Lance-les toi-même : aucune délégation imbriquée. Un relecteur
+   n'est jamais remplacé par un agent général, qui aurait tes outils et tes
+   connecteurs : s'il n'existe pas dans ta session, son lot reste sans rapport.
 7. Enregistrement (sans modifier le contenu) : écris chaque réponse JSON dans
    `D/envelope.json` puis
    `python3 agent-platform/scripts/save-reports.py --dir .agent-reports/audit/reports --input .agent-reports/audit/envelope.json --agent <agent> --lot <n>`

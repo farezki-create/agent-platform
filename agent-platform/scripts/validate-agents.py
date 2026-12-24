@@ -250,13 +250,6 @@ def check_readonly(root: Path, reg: dict, r: Report) -> None:
             fm, _ = aplib.split_frontmatter(f.read_text(encoding="utf-8"))
             if "edit" in [t.lower() for t in (fm or {}).get("tools", [])]:
                 r.err(f"{f.relative_to(root)}: review agent must not have the edit tool")
-        f = root / ".opencode" / "agents" / f"{aid}.md"
-        if f.exists():
-            fm, _ = aplib.split_frontmatter(f.read_text(encoding="utf-8"))
-            perms = (fm or {}).get("permissions", [])
-            if not perms or perms[0] != {"action": "*", "resource": "*", "effect": "deny"} \
-                    or {"action": "edit", "resource": "*", "effect": "deny"} not in perms:
-                r.err(f"{f.relative_to(root)}: permissions must start with deny-all and deny edit")
         f = root / ".codex" / "agents" / f"{aid}.toml"
         if f.exists():
             import tomllib

@@ -56,16 +56,17 @@ def load_profile(root: Path, name: str) -> dict:
     return aplib.permission_profile(aplib.load_yaml(aplib.platform_paths(root)["permissions_policy"]), name)
 
 
-def split(command: str, cwd: Path, folders: tuple = ()) -> tuple[str, list[str]]:
-    """(name of the script of the platform, its arguments). `folders`: other places of the scripts."""
+def split(command: str, cwd: Path) -> tuple[str, list[str]]:
+    """(name of the script of the platform, its arguments)."""
     command = command.strip(" \n")
     m = _PROGRAM.match(command)
     if not m:
         raise Refused(f"review agents only run: python3 <platform>/scripts/{READER} <action> (one command, nothing before it)")
     path = cwd / (m.group("quoted") or m.group("plain"))
     real = path.resolve()
-    if ".." in path.parts or not path.is_file() or path.name != real.name or real.parent not in (aplib.SCRIPTS_DIR, *folders):
-        raise Refused(f"{path.name!r} is not a script of this platform ({aplib.SCRIPTS_DIR})")
+    if ".." in path.parts or not path.is_file() or path.name != real.name or real.parent != aplib.SCRIPTS_DIR:
+        raise Refused(f"{path.name!r} is not a script of this platform ({aplib.SCRIPTS_DIR}). With the plugin, "
+                      f"the main agent starts {PLUGIN_NAME}:<reviewer>, not the reviewer of the same name of the repository")
     words, at = [], m.end()
     while at < len(command):
         if command[at] == " ":
@@ -80,9 +81,9 @@ def split(command: str, cwd: Path, folders: tuple = ()) -> tuple[str, list[str]]
     return path.name, words
 
 
-def check_command(command: str, profile: dict, cwd: Path | None = None, folders: tuple = ()) -> tuple[bool, str]:
+def check_command(command: str, profile: dict, cwd: Path | None = None) -> tuple[bool, str]:
     try:
-        name, words = split(command, (cwd or Path.cwd()).resolve(), folders)
+        name, words = split(command, (cwd or Path.cwd()).resolve())
         scripts = profile.get("scripts") or {}
         if name not in scripts:
             raise Refused(f"{name} is not open to this profile")
@@ -113,13 +114,13 @@ def check_options(name: str, words: list[str], known: list[str], cwd: Path) -> N
             raise Refused(f"{name}: {option[:40]!r} is not in the closed list ({' '.join(known) or 'no option'})")
 
 
-def decide(event: dict, profile: dict, folders: tuple = ()) -> tuple[bool, str]:
+def decide(event: dict, profile: dict) -> tuple[bool, str]:
     tool = str(event.get("tool_name", ""))
     tool_input = event.get("tool_input") or {}
     if tool in SHELL_TOOLS:
         if bad := next((k for k, v in tool_input.items() if k not in SHELL_PARAMETERS and v not in (None, "", False)), None):
             return False, f"parameter {str(bad)[:40]!r} of {tool} is not in the closed list"
-        return check_command(str(tool_input.get("command", "")), profile, Path(event.get("cwd") or Path.cwd()), folders)
+        return check_command(str(tool_input.get("command", "")), profile, Path(event.get("cwd") or Path.cwd()))
     if tool in ("Agent", "Task") and profile.get("delegate"):
         if tool_input.get("subagent_type") in review_agent_ids():
             return True, "allowed"
@@ -160,15 +161,6 @@ def review_agent_ids() -> set[str]:
     return ids | {f"{PLUGIN_NAME}:{i}" for i in ids}
 
 
-def project_scripts(agent_type: str, cwd: Path) -> tuple:
-    """Folder of scripts of the repository, for its own agent (`<id>`, not `agent-platform:<id>`) when the
-    platform is installed there too: its instructions name those scripts, and its own hook checks them."""
-    if ":" in agent_type:
-        return ()
-    top = Path(aplib.git(cwd, "rev-parse", "--show-toplevel", check=False).strip() or cwd).resolve()
-    return (top / "agent-platform" / "scripts",) if (top / ".claude" / "agents" / f"{agent_type}.md").is_file() else ()
-
-
 def profile_for(agent_type: str) -> str:
     reg = aplib.load_yaml(aplib.PLATFORM_DIR / "registry" / "agents.yaml")
     short = agent_type.split(":")[-1]
@@ -193,7 +185,7 @@ def main(argv=None) -> int:
             event = json.loads(sys.stdin.read() or "{}")
             if not isinstance(event, dict):
                 raise ValueError("hook event is not a JSON object")
-        name, folders = args.profile, ()
+        name = args.profile
         if args.only_review_agents:
             agent_type = str(event.get("agent_type") or "")
             if agent_type not in review_agent_ids():
@@ -201,9 +193,8 @@ def main(argv=None) -> int:
                     print(question)
                 return 0
             name = profile_for(agent_type)
-            folders = project_scripts(agent_type, Path(event.get("cwd") or Path.cwd()))
         profile = load_profile(args.root, name)
-        ok, reason = decide(event, profile, folders)
+        ok, reason = decide(event, profile)
     except Exception as exc:  # fail closed on any error
         ok, reason = False, f"guard error ({exc}); blocked by default"
     if ok:

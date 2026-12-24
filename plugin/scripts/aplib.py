@@ -728,8 +728,8 @@ def is_secret_file(path: str) -> bool:
         or (bool(_SECRET_NAME.match(name)) and not _EXAMPLE.search(name))
 
 
-# Data that may be real (people, customers): never given to a model without the user's agreement.
-DATA_EXT = {".tfvars", ".csv", ".tsv", ".jsonl", ".ndjson", ".dump", ".ldif", ".har", ".log", ".xls", ".xlsx", ".xlsm", ".ods",
+# Data that may be real (people, customers; a notebook keeps the rows it displayed): never given to a model without the user's agreement.
+DATA_EXT = {".tfvars", ".ipynb", ".csv", ".tsv", ".jsonl", ".ndjson", ".dump", ".ldif", ".har", ".log", ".xls", ".xlsx", ".xlsm", ".ods",
             ".sqlite", ".sqlite3", ".db", ".db3", ".mdb", ".accdb", ".parquet", ".avro", ".eml", ".mbox", ".msg", ".vcf",
             ".pdf", ".doc", ".docx", ".odt", ".rtf", ".ppt", ".pptx"}
 _PACKED = re.compile(r"(?i)(\.(bak|old|orig|save|backup|swp|gz|bz2|xz|zst)|~)+$")

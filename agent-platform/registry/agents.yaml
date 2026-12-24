@@ -13,13 +13,11 @@ model_profiles:
     claude: opus
     codex: {model_reasoning_effort: high}
     copilot: null
-    opencode: null
   standard:
     cursor: inherit
     claude: sonnet
     codex: {model_reasoning_effort: medium}
     copilot: null
-    opencode: null
 
 # `modes` (optional, default [review]) says where an agent is used:
 #   review : reviews of a diff (/review*, CI, Quality Gate);
@@ -222,7 +220,7 @@ agents:
 
 # Invocable workflows (slash commands). Rendered as skills with
 # disable-model-invocation (all harnesses) and as native command files
-# where the harness has them (Cursor legacy commands, OpenCode).
+# where the harness has them (Cursor legacy commands).
 commands:
   - id: review
     description: Review the current changes with automatic routing (code + mandatory security + impacted specialists) and apply the Quality Gate.

@@ -111,6 +111,24 @@ def collect_git_changes(root: Path, base: str | None, head: str | None,
     return changes, notes
 
 
+def withhold(root: Path, changes: list[dict], head: str | None) -> list[str]:
+    """Changed files that repo-read.py does not open in a review: secrets, data. Their lines are not analysed
+    either (a rule of the repository could quote them); they are named, so that a person reads them."""
+    unread = []
+    for ch in changes:
+        size = 0
+        if ch["status"] != "deleted" and ch["path"].lower().endswith((".json", ".xml")):  # the only ones judged by their size
+            if head:
+                size = int(aplib.git(root, "cat-file", "-s", f"{head}:{ch['path']}", check=False).strip() or 0)
+            elif (root / ch["path"]).is_file():
+                size = (root / ch["path"]).stat().st_size
+        if any(aplib.is_secret_file(p) or aplib.is_data(p, size) for p in (ch["path"], ch.get("old_path")) if p):
+            ch["added"], ch["removed"] = [], []
+            if ch["status"] != "deleted":
+                unread.append(ch["path"])
+    return sorted(unread)
+
+
 def collect_repo_files(root: Path) -> list[dict]:
     files = aplib.git(root, "ls-files", "-z")
     return [{"status": "existing", "old_path": None, "path": p, "added": [], "removed": []}
@@ -133,7 +151,7 @@ def _import_regexes(names: list[str]) -> list[tuple[str, re.Pattern[str]]]:
 
 def _dependency_regex(names: list[str]) -> re.Pattern[str]:
     alt = "|".join(re.escape(n) for n in names)
-    return re.compile(r"""^\s*["']?(?:""" + alt + r""")["']?\s*(?:[:=<>~!@ ]|$)""")
+    return re.compile(r"""^\s*["']?(?P<name>""" + alt + r""")["']?\s*(?:[:=<>~!@ ]|$)""")
 
 
 def route(changes: list[dict], policy: dict, full: bool = False,
@@ -170,8 +188,8 @@ def route(changes: list[dict], policy: dict, full: bool = False,
             basename = ch["path"].rsplit("/", 1)[-1]
             if dep_rx and aplib.match_any(basename, rule.get("dependency_files", [])):
                 for line in changed:
-                    if dep_rx.search(line):
-                        found.append(f"{ch['path']}: dependency change `{line.strip()[:80]}`")
+                    if m := dep_rx.search(line):  # never the line itself: it may hold a value
+                        found.append(f"{ch['path']}: dependency change `{m.group('name')}`")
                         break
             for rx in content_rx:
                 hit = next((ln for ln in changed if rx.search(ln)), None)
@@ -253,6 +271,7 @@ def main(argv: list[str] | None = None) -> int:
         commit = args.commit or aplib.head_sha(root, args.head or "HEAD")
         mode = "staged" if args.staged else ("range" if args.base else "worktree")
 
+    unread = [] if mode in ("changes-json", "repo") else withhold(root, changes, args.head)
     routed = route(changes, policy, full=args.full,
                    extra_agents=args.extra_agent, notes=notes)
     result = {
@@ -266,6 +285,7 @@ def main(argv: list[str] | None = None) -> int:
         "notes": notes,
         "files": [{"path": c["path"], "old_path": c.get("old_path"), "status": c["status"]}
                   for c in sorted(changes, key=lambda c: c["path"])],
+        "unread_files": unread,
         **routed,
     }
     text = aplib.dump_json(result)

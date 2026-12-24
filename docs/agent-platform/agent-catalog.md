@@ -22,7 +22,7 @@ Tier-4 general code reviewer and Quality Gate orchestrator. Use for any review o
 
 - Instructions : `agent-platform/registry/agents/code-reviewer.md`
 - Préfixe des anomalies : `CR-NNN`
-- Fichiers générés : `.cursor/agents/code-reviewer.md`, `.claude/agents/code-reviewer.md`, `.codex/agents/code-reviewer.toml`, `.github/agents/code-reviewer.agent.md`, `.opencode/agents/code-reviewer.md`
+- Fichiers générés : `.cursor/agents/code-reviewer.md`, `.claude/agents/code-reviewer.md`, `.codex/agents/code-reviewer.toml`, `.github/agents/code-reviewer.agent.md`
 
 ## `security-reviewer`
 
@@ -30,7 +30,7 @@ Tier-5 security reviewer, mandatory for every code review. Use to audit a diff o
 
 - Instructions : `agent-platform/registry/agents/security-reviewer.md`
 - Préfixe des anomalies : `SEC-NNN`
-- Fichiers générés : `.cursor/agents/security-reviewer.md`, `.claude/agents/security-reviewer.md`, `.codex/agents/security-reviewer.toml`, `.github/agents/security-reviewer.agent.md`, `.opencode/agents/security-reviewer.md`
+- Fichiers générés : `.cursor/agents/security-reviewer.md`, `.claude/agents/security-reviewer.md`, `.codex/agents/security-reviewer.toml`, `.github/agents/security-reviewer.agent.md`
 
 ## `postgresql-code-review`
 
@@ -38,7 +38,7 @@ Tier-5 PostgreSQL reviewer. Use when a change touches SQL, PostgreSQL, Supabase,
 
 - Instructions : `agent-platform/registry/agents/postgresql-code-review.md`
 - Préfixe des anomalies : `PG-NNN`
-- Fichiers générés : `.cursor/agents/postgresql-code-review.md`, `.claude/agents/postgresql-code-review.md`, `.codex/agents/postgresql-code-review.toml`, `.github/agents/postgresql-code-review.agent.md`, `.opencode/agents/postgresql-code-review.md`
+- Fichiers générés : `.cursor/agents/postgresql-code-review.md`, `.claude/agents/postgresql-code-review.md`, `.codex/agents/postgresql-code-review.toml`, `.github/agents/postgresql-code-review.agent.md`
 
 ## `terraform-iac-reviewer`
 
@@ -46,7 +46,7 @@ Tier-5 Terraform / Infrastructure-as-Code reviewer. Use when a change touches Te
 
 - Instructions : `agent-platform/registry/agents/terraform-iac-reviewer.md`
 - Préfixe des anomalies : `IAC-NNN`
-- Fichiers générés : `.cursor/agents/terraform-iac-reviewer.md`, `.claude/agents/terraform-iac-reviewer.md`, `.codex/agents/terraform-iac-reviewer.toml`, `.github/agents/terraform-iac-reviewer.agent.md`, `.opencode/agents/terraform-iac-reviewer.md`
+- Fichiers générés : `.cursor/agents/terraform-iac-reviewer.md`, `.claude/agents/terraform-iac-reviewer.md`, `.codex/agents/terraform-iac-reviewer.toml`, `.github/agents/terraform-iac-reviewer.agent.md`
 
 ## `ai-llm-reviewer`
 
@@ -54,7 +54,7 @@ Tier-5 AI / LLM reviewer. Use when a change touches code that calls a language, 
 
 - Instructions : `agent-platform/registry/agents/ai-llm-reviewer.md`
 - Préfixe des anomalies : `AI-NNN`
-- Fichiers générés : `.cursor/agents/ai-llm-reviewer.md`, `.claude/agents/ai-llm-reviewer.md`, `.codex/agents/ai-llm-reviewer.toml`, `.github/agents/ai-llm-reviewer.agent.md`, `.opencode/agents/ai-llm-reviewer.md`
+- Fichiers générés : `.cursor/agents/ai-llm-reviewer.md`, `.claude/agents/ai-llm-reviewer.md`, `.codex/agents/ai-llm-reviewer.toml`, `.github/agents/ai-llm-reviewer.agent.md`
 
 ## `saas-product-reviewer`
 
@@ -62,7 +62,7 @@ Tier-5 SaaS product reviewer, used by the application audit (/audit). Reviews wh
 
 - Instructions : `agent-platform/registry/agents/saas-product-reviewer.md`
 - Préfixe des anomalies : `SAAS-NNN`
-- Fichiers générés : `.cursor/agents/saas-product-reviewer.md`, `.claude/agents/saas-product-reviewer.md`, `.codex/agents/saas-product-reviewer.toml`, `.github/agents/saas-product-reviewer.agent.md`, `.opencode/agents/saas-product-reviewer.md`
+- Fichiers générés : `.cursor/agents/saas-product-reviewer.md`, `.claude/agents/saas-product-reviewer.md`, `.codex/agents/saas-product-reviewer.toml`, `.github/agents/saas-product-reviewer.agent.md`
 
 ## `privacy-reviewer`
 
@@ -70,7 +70,7 @@ Tier-5 personal data reviewer, used by the application audit (/audit). Maps the 
 
 - Instructions : `agent-platform/registry/agents/privacy-reviewer.md`
 - Préfixe des anomalies : `PRIV-NNN`
-- Fichiers générés : `.cursor/agents/privacy-reviewer.md`, `.claude/agents/privacy-reviewer.md`, `.codex/agents/privacy-reviewer.toml`, `.github/agents/privacy-reviewer.agent.md`, `.opencode/agents/privacy-reviewer.md`
+- Fichiers générés : `.cursor/agents/privacy-reviewer.md`, `.claude/agents/privacy-reviewer.md`, `.codex/agents/privacy-reviewer.toml`, `.github/agents/privacy-reviewer.agent.md`
 
 ## `reliability-reviewer`
 
@@ -78,7 +78,7 @@ Tier-5 reliability reviewer, used by the application audit (/audit). Reviews wha
 
 - Instructions : `agent-platform/registry/agents/reliability-reviewer.md`
 - Préfixe des anomalies : `REL-NNN`
-- Fichiers générés : `.cursor/agents/reliability-reviewer.md`, `.claude/agents/reliability-reviewer.md`, `.codex/agents/reliability-reviewer.toml`, `.github/agents/reliability-reviewer.agent.md`, `.opencode/agents/reliability-reviewer.md`
+- Fichiers générés : `.cursor/agents/reliability-reviewer.md`, `.claude/agents/reliability-reviewer.md`, `.codex/agents/reliability-reviewer.toml`, `.github/agents/reliability-reviewer.agent.md`
 
 ## `performance-reviewer`
 
@@ -86,7 +86,7 @@ Tier-5 performance reviewer, used by the application audit (/audit). Reviews wha
 
 - Instructions : `agent-platform/registry/agents/performance-reviewer.md`
 - Préfixe des anomalies : `PERF-NNN`
-- Fichiers générés : `.cursor/agents/performance-reviewer.md`, `.claude/agents/performance-reviewer.md`, `.codex/agents/performance-reviewer.toml`, `.github/agents/performance-reviewer.agent.md`, `.opencode/agents/performance-reviewer.md`
+- Fichiers générés : `.cursor/agents/performance-reviewer.md`, `.claude/agents/performance-reviewer.md`, `.codex/agents/performance-reviewer.toml`, `.github/agents/performance-reviewer.agent.md`
 
 ## `frontend-ux-reviewer`
 
@@ -94,7 +94,7 @@ Tier-5 interface reviewer, used by the application audit (/audit) when the appli
 
 - Instructions : `agent-platform/registry/agents/frontend-ux-reviewer.md`
 - Préfixe des anomalies : `UX-NNN`
-- Fichiers générés : `.cursor/agents/frontend-ux-reviewer.md`, `.claude/agents/frontend-ux-reviewer.md`, `.codex/agents/frontend-ux-reviewer.toml`, `.github/agents/frontend-ux-reviewer.agent.md`, `.opencode/agents/frontend-ux-reviewer.md`
+- Fichiers générés : `.cursor/agents/frontend-ux-reviewer.md`, `.claude/agents/frontend-ux-reviewer.md`, `.codex/agents/frontend-ux-reviewer.toml`, `.github/agents/frontend-ux-reviewer.agent.md`
 
 ## `production-reviewer`
 
@@ -102,4 +102,4 @@ Tier-5 production reviewer, used only by `/audit live`. Interprets the read-only
 
 - Instructions : `agent-platform/registry/agents/production-reviewer.md`
 - Préfixe des anomalies : `PROD-NNN`
-- Fichiers générés : `.cursor/agents/production-reviewer.md`, `.claude/agents/production-reviewer.md`, `.codex/agents/production-reviewer.toml`, `.github/agents/production-reviewer.agent.md`, `.opencode/agents/production-reviewer.md`
+- Fichiers générés : `.cursor/agents/production-reviewer.md`, `.claude/agents/production-reviewer.md`, `.codex/agents/production-reviewer.toml`, `.github/agents/production-reviewer.agent.md`

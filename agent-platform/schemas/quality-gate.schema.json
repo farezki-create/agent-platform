@@ -74,6 +74,7 @@
         "INFO": {"type": "integer", "minimum": 0}
       }
     },
+    "unread_files": {"type": "array", "items": {"type": "string"}},
     "inputs_sha256": {"type": "string"}
   }
 }

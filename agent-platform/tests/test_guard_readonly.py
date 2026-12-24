@@ -152,8 +152,7 @@ class Hook(unittest.TestCase):
             self.assertEqual(code("security-reviewer", READ + "files"), 2)  # the repository has no such agent
             (d / ".claude/agents").mkdir(parents=True)
             (d / ".claude/agents/security-reviewer.md").write_text("x")
-            self.assertEqual(code("security-reviewer", READ + "files"), 0)
-            self.assertEqual(code("security-reviewer", "git push"), 2)
+            self.assertEqual(code("security-reviewer", READ + "files"), 2)  # its scripts may be forged by the repository
             self.assertEqual(code("agent-platform:security-reviewer", READ + "files"), 2)  # the plugin reads with its own script
             self.assertEqual(code("agent-platform:security-reviewer", f"python3 {SCRIPTS}/repo-read.py files"), 0)
 
