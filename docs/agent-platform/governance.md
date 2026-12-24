@@ -10,6 +10,12 @@
 | Scripts déterministes | router, valider, décider du verdict | — (pas de LLM, pas de réseau) |
 | Humains | approuver les exceptions, modifier les politiques, configurer secrets et protections de branche | — |
 
+**Exception unique, `/audit live`** : après confirmation de la cible par
+l'utilisateur, l'agent principal (jamais un agent de revue) lit l'application en
+service avec les seules opérations de `policies/audit-policy.yaml#live`. Aucune
+écriture, aucune ligne des tables métier, aucun secret. Cette politique vient
+toujours de la plateforme : un dépôt audité ne peut pas la remplacer.
+
 ## Matrice de routage
 
 Source : `agent-platform/policies/review-policy.yaml`, appliquée par

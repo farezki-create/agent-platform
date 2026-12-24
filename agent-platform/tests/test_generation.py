@@ -10,7 +10,9 @@ from helpers import SCRIPTS, SRC, aplib, git, run
 
 GEN = str(SCRIPTS / "generate-agents.py")
 SYNC = str(SCRIPTS / "sync-skills.py")
-AGENTS = ["code-reviewer", "security-reviewer", "postgresql-code-review", "terraform-iac-reviewer", "ai-llm-reviewer"]
+AGENTS = ["code-reviewer", "security-reviewer", "postgresql-code-review", "terraform-iac-reviewer", "ai-llm-reviewer",
+          "saas-product-reviewer", "privacy-reviewer", "reliability-reviewer", "performance-reviewer",
+          "frontend-ux-reviewer", "production-reviewer"]
 
 
 def snapshot(root: Path) -> dict:
@@ -102,7 +104,7 @@ class Generation(unittest.TestCase):
 
     def test_workflow_commands_generated_for_every_harness(self):
         self.gen()
-        for cmd in ["review", "review-full", "review-security", "review-postgresql", "review-terraform", "review-ai"]:
+        for cmd in ["review", "review-full", "review-security", "review-postgresql", "review-terraform", "review-ai", "audit"]:
             fm, body = aplib.split_frontmatter((self.root / f".agents/skills/{cmd}/SKILL.md").read_text())
             self.assertEqual(fm["name"], cmd)
             self.assertTrue(fm["disable-model-invocation"])

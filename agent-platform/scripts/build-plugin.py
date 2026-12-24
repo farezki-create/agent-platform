@@ -5,7 +5,7 @@ Output (generated, do not edit by hand):
   plugin/                         the plugin `agent-platform`
     .claude-plugin/plugin.json
     agents/<id>.md                review agents (namespaced agent-platform:<id>)
-    skills/<skill>/...            domain skills + /agent-platform:review* workflows
+    skills/<skill>/...            domain skills + /agent-platform:review* and :audit workflows
     hooks/hooks.json              read-only guard, scoped to the review agents
     scripts/ policies/ schemas/ registry/   deterministic runtime
   .claude-plugin/marketplace.json  makes this repository a plugin marketplace
@@ -33,11 +33,13 @@ PLUGIN_DIR = "plugin"
 PLUGIN_NAME = gen.PLUGIN_NAME
 MARKETPLACE_NAME = "agent-platform"
 # Runtime needed inside the plugin (no generators, no installer, no CI runner).
-RUNTIME_SCRIPTS = ["aplib.py", "detect-impact.py", "detect-stack.py", "guard-readonly.py",
-                   "quality-gate.py", "run-static-analysis.py", "save-reports.py"]
+RUNTIME_SCRIPTS = ["aplib.py", "audit-report.py", "detect-impact.py", "detect-stack.py", "guard-readonly.py",
+                   "live-evidence.py", "map-app.py", "quality-gate.py", "run-project-checks.py",
+                   "run-static-analysis.py", "save-reports.py"]
 RUNTIME_DATA = ["policies/review-policy.yaml", "policies/security-policy.yaml",
-                "policies/permissions-policy.yaml", "policies/exceptions.yaml",
+                "policies/permissions-policy.yaml", "policies/exceptions.yaml", "policies/audit-policy.yaml",
                 "schemas/review-result.schema.json", "schemas/quality-gate.schema.json",
+                "schemas/audit-report.schema.json",
                 "registry/agents.yaml", "registry/skills.yaml"]
 GUARDED_TOOLS = "Bash|Write|Edit|MultiEdit|NotebookEdit|WebFetch|WebSearch"
 
@@ -86,13 +88,14 @@ def build_outputs(root: Path) -> dict[str, str]:
 
     out[f"{P}/.claude-plugin/plugin.json"] = json.dumps({
         "name": PLUGIN_NAME,
-        "displayName": "Agent Platform — revue de code multi-agents",
+        "displayName": "Agent Platform — revue de code et audit d'application",
         "version": version,
-        "description": ("Revue de code hiérarchique en lecture seule (code, sécurité, PostgreSQL, IaC) "
-                        "avec routage et Quality Gate déterministes."),
+        "description": ("Revue de code multi-agents en lecture seule (code, sécurité, PostgreSQL, IaC, IA) avec "
+                        "Quality Gate déterministe, et audit complet d'une application ou d'un SaaS (notes par "
+                        "domaine, priorités, feuille de route), code et application en service."),
         "author": {"name": "agent-platform"},
         "license": "UNLICENSED",
-        "keywords": ["code-review", "security", "postgresql", "terraform", "quality-gate"],
+        "keywords": ["code-review", "audit", "saas", "security", "postgresql", "terraform", "quality-gate"],
     }, indent=2, ensure_ascii=False) + "\n"
 
     for agent in reg["agents"]:
@@ -127,7 +130,8 @@ def build_outputs(root: Path) -> dict[str, str]:
         "owner": {"name": "agent-platform"},
         "description": "Plateforme de revue de code multi-agents (plugin Claude Code).",
         "plugins": [{"name": PLUGIN_NAME, "source": f"./{P}",
-                     "description": "Revue de code multi-agents en lecture seule avec Quality Gate déterministe.",
+                     "description": ("Revue de code multi-agents en lecture seule avec Quality Gate déterministe, "
+                                     "et audit complet d'une application."),
                      "category": "code-review"}],
     }, indent=2, ensure_ascii=False) + "\n"
     del repo_outputs
@@ -172,6 +176,13 @@ dépôt Git une fois le plugin installé.
 - Politiques : celles du dépôt analysé (`agent-platform/policies/`) si elles
   existent, sinon celles du plugin. Un dépôt peut durcir les règles, jamais les
   assouplir (reviewers obligatoires, CRITICAL/HIGH bloquants, secret-scan).
+- Audit : `/{PLUGIN_NAME}:audit` lit tous les fichiers suivis par Git (exclusions
+  listées avec leur raison), calcule les notes par script et présente comme
+  « non évalué » ce qui n'a pas été lu. Avec `live`, l'agent principal relève
+  aussi des preuves en lecture seule sur l'application en service, après
+  confirmation de la cible, avec les seules opérations de
+  `policies/audit-policy.yaml` (catalogue et statistiques, jamais les lignes des
+  tables métier). Cette politique vient toujours du plugin.
 - Rapports : `.agent-reports/` dans le dépôt analysé (ajouté à
   `.git/info/exclude` s'il n'est pas déjà ignoré).
 

@@ -131,6 +131,31 @@ sequenceDiagram
 En CI, `run-review.py` joue le rôle de l'agent principal **sans LLM** : il lance
 un processus CLI isolé par relecteur requis (en parallèle) puis le Quality Gate.
 
+## Audit d'une application `/audit`
+
+Un flux séparé : les six agents dont `modes` vaut `[audit]` n'entrent ni dans
+`/review`, ni dans la CI, ni dans le Quality Gate.
+
+```mermaid
+flowchart LR
+  MAP["map-app.py<br/>inventaire + lots"] --> REV["relecteurs<br/>un par lot"]
+  SA["run-static-analysis.py --all<br/>run-project-checks.py"] --> REP
+  LIVE["live-evidence.py<br/>(mode live)"] --> PROD["production-reviewer"]
+  LIVE --> REP
+  REV -->|save-reports.py --lot| REP["audit-report.py<br/>notes, priorités, complétude"]
+  PROD --> REP
+  DUP["duplicates.json<br/>(agent principal)"] --> REP
+  REP --> OUT["audit.md + audit.json"]
+```
+
+| Étape | Garantie |
+|---|---|
+| Cartographie | chaque fichier suivi est attribué à un lot ou exclu avec une raison |
+| Rapports | même schéma strict que les revues ; mauvais commit ou format invalide = lot non lu |
+| Notes | calculées par le script (`audit-policy.yaml#scoring`), jamais par un LLM ; un CRITICAL plafonne la note |
+| Doublons | l'agent principal propose, le script vérifie : un fichier, relecteurs différents, sévérité la plus haute conservée, tous les titres affichés |
+| Application en service | relevés par l'agent principal seulement, après confirmation ; SQL limité à une liste de tables système et de fonctions (`aplib.readonly_sql_errors`) |
+
 ## Quality Gate
 
 ```mermaid
@@ -178,3 +203,11 @@ concaténation) et une migration `DROP COLUMN`.
 Amélioration identifiée : la même anomalie signalée par plusieurs relecteurs
 avec des titres différents n'est pas fusionnée (empreinte = catégorie, fichier,
 ligne, titre normalisé).
+
+**Audit (1.2.0)** : essayé sur une petite application de démonstration écrite pour
+l'occasion (12 fichiers, défauts volontaires) avec quatre vrais relecteurs sur
+neuf et des relevés de production **simulés**. Les quatre rapports étaient
+valides, et l'audit s'est déclaré PARTIEL pour les cinq lots laissés sans rapport.
+Les requêtes SQL ont été exécutées sur un PostgreSQL 16 local. Non essayés : la
+commande `/audit` de bout en bout, le mode `live` sur un vrai projet, et une
+grosse application.

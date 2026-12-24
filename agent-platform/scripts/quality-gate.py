@@ -330,8 +330,8 @@ def main(argv: list[str] | None = None) -> int:
         if impact is None:
             impact = recomputed
     elif args.full:
-        agents = aplib.load_yaml(paths["agents_registry"])["agents"]
-        extra = [a["id"] for a in agents]
+        registry = aplib.load_yaml(paths["agents_registry"])
+        extra = [a["id"] for a in aplib.agents_for(registry, "review")]
 
     res = evaluate(args.reports, args.commit, policy, schema, impact, exceptions, exc_notes, extra)
     res["inputs_sha256"] = inputs_digest(args.reports, [args.impact, paths["review_policy"], paths["exceptions"]])

@@ -2,13 +2,19 @@
 
 # Catalogue des agents
 
-| Agent | Tier | Rôle | Déclenchement | Profil | Skills |
-|---|---|---|---|---|---|
-| `code-reviewer` | 4 | orchestrator | toujours | `orchestrator` | `code-review`, `clean-code`, `software-architecture`, `testing-strategy`, `git-workflow`, `documentation`, `observability`, `performance-analysis` |
-| `security-reviewer` | 5 | specialist | toujours | `reviewer` | `security-review`, `secure-coding`, `infra-security` |
-| `postgresql-code-review` | 5 | specialist | si domaine `database` impacté | `reviewer` | `postgresql-code-review`, `performance-analysis`, `secure-coding` |
-| `terraform-iac-reviewer` | 5 | specialist | si domaine `infrastructure` impacté | `reviewer` | `terraform-iac-review`, `infra-terraform`, `infra-security` |
-| `ai-llm-reviewer` | 5 | specialist | si domaine `ai` impacté | `reviewer` | `ai-llm-review`, `secure-coding`, `observability` |
+| Agent | Tier | Rôle | Revue d'un diff | Audit de l'application | Profil | Skills |
+|---|---|---|---|---|---|---|
+| `code-reviewer` | 4 | orchestrator | toujours | toujours | `orchestrator` | `code-review`, `clean-code`, `software-architecture`, `testing-strategy`, `git-workflow`, `documentation`, `observability`, `performance-analysis` |
+| `security-reviewer` | 5 | specialist | toujours | toujours | `reviewer` | `security-review`, `secure-coding`, `infra-security` |
+| `postgresql-code-review` | 5 | specialist | si domaine `database` impacté | si détecté | `reviewer` | `postgresql-code-review`, `performance-analysis`, `secure-coding` |
+| `terraform-iac-reviewer` | 5 | specialist | si domaine `infrastructure` impacté | si détecté | `reviewer` | `terraform-iac-review`, `infra-terraform`, `infra-security` |
+| `ai-llm-reviewer` | 5 | specialist | si domaine `ai` impacté | si détecté | `reviewer` | `ai-llm-review`, `secure-coding`, `observability` |
+| `saas-product-reviewer` | 5 | specialist | — | si détecté | `reviewer` | `saas-readiness-review`, `secure-coding`, `postgresql-code-review` |
+| `privacy-reviewer` | 5 | specialist | — | toujours | `reviewer` | `privacy-review`, `secure-coding`, `observability` |
+| `reliability-reviewer` | 5 | specialist | — | toujours | `reviewer` | `testing-strategy`, `observability`, `software-architecture` |
+| `performance-reviewer` | 5 | specialist | — | toujours | `reviewer` | `performance-analysis`, `postgresql-code-review`, `app-frontend-api-service` |
+| `frontend-ux-reviewer` | 5 | specialist | — | si détecté | `reviewer` | `frontend-ux-review`, `app-frontend-feature`, `clean-code` |
+| `production-reviewer` | 5 | specialist | — | avec `live` | `reviewer` | `live-audit`, `observability`, `postgresql-code-review` |
 
 ## `code-reviewer`
 
@@ -49,3 +55,51 @@ Tier-5 AI / LLM reviewer. Use when a change touches code that calls a language, 
 - Instructions : `agent-platform/registry/agents/ai-llm-reviewer.md`
 - Préfixe des anomalies : `AI-NNN`
 - Fichiers générés : `.cursor/agents/ai-llm-reviewer.md`, `.claude/agents/ai-llm-reviewer.md`, `.codex/agents/ai-llm-reviewer.toml`, `.github/agents/ai-llm-reviewer.agent.md`, `.opencode/agents/ai-llm-reviewer.md`
+
+## `saas-product-reviewer`
+
+Tier-5 SaaS product reviewer, used by the application audit (/audit). Reviews what makes a multi-customer application safe to sell: tenant isolation in every query and policy, roles and permissions enforced on the server, sign-up / invitation / offboarding flows, subscriptions and payments (webhook signature, idempotence, plan limits enforced on the server), quotas, admin and support access, account deletion and data export. Read-only; returns a JSON report.
+
+- Instructions : `agent-platform/registry/agents/saas-product-reviewer.md`
+- Préfixe des anomalies : `SAAS-NNN`
+- Fichiers générés : `.cursor/agents/saas-product-reviewer.md`, `.claude/agents/saas-product-reviewer.md`, `.codex/agents/saas-product-reviewer.toml`, `.github/agents/saas-product-reviewer.agent.md`, `.opencode/agents/saas-product-reviewer.md`
+
+## `privacy-reviewer`
+
+Tier-5 personal data reviewer, used by the application audit (/audit). Maps the personal and sensitive data the application collects, where it is stored, to which third parties it is sent and in which country, what ends up in logs and analytics, consent and cookies, retention, deletion and export, encryption, health data (HDS). Technical findings only, never a legal conclusion. Read-only; returns a JSON report.
+
+- Instructions : `agent-platform/registry/agents/privacy-reviewer.md`
+- Préfixe des anomalies : `PRIV-NNN`
+- Fichiers générés : `.cursor/agents/privacy-reviewer.md`, `.claude/agents/privacy-reviewer.md`, `.codex/agents/privacy-reviewer.toml`, `.github/agents/privacy-reviewer.agent.md`, `.opencode/agents/privacy-reviewer.md`
+
+## `reliability-reviewer`
+
+Tier-5 reliability reviewer, used by the application audit (/audit). Reviews what the tests really protect (critical journeys without tests, tests that assert nothing), error handling (swallowed errors, missing timeouts and retries, non-idempotent jobs and webhooks), observability (logs, error tracking, health checks, alerts), CI, deployment and rollback safety. Read-only; never runs the tests itself.
+
+- Instructions : `agent-platform/registry/agents/reliability-reviewer.md`
+- Préfixe des anomalies : `REL-NNN`
+- Fichiers générés : `.cursor/agents/reliability-reviewer.md`, `.claude/agents/reliability-reviewer.md`, `.codex/agents/reliability-reviewer.toml`, `.github/agents/reliability-reviewer.agent.md`, `.opencode/agents/reliability-reviewer.md`
+
+## `performance-reviewer`
+
+Tier-5 performance reviewer, used by the application audit (/audit). Reviews what makes the application slow or expensive as it grows: N+1 and unbounded queries, missing pagination and indexes, waterfalls of requests, caching, React re-renders, bundle size and code splitting, images, blocking work in request handlers, cold starts and cost of serverless functions. Read-only; never runs a load test.
+
+- Instructions : `agent-platform/registry/agents/performance-reviewer.md`
+- Préfixe des anomalies : `PERF-NNN`
+- Fichiers générés : `.cursor/agents/performance-reviewer.md`, `.claude/agents/performance-reviewer.md`, `.codex/agents/performance-reviewer.toml`, `.github/agents/performance-reviewer.agent.md`, `.opencode/agents/performance-reviewer.md`
+
+## `frontend-ux-reviewer`
+
+Tier-5 interface reviewer, used by the application audit (/audit) when the application has a user interface. Reviews accessibility (WCAG 2.2 AA: keyboard, focus, names of controls, contrast declared in code, forms and errors), loading / empty / error states, forms and validation, navigation and dead ends, responsive layout, consistency of components, wording and internationalisation. Reads the code only: never opens the application.
+
+- Instructions : `agent-platform/registry/agents/frontend-ux-reviewer.md`
+- Préfixe des anomalies : `UX-NNN`
+- Fichiers générés : `.cursor/agents/frontend-ux-reviewer.md`, `.claude/agents/frontend-ux-reviewer.md`, `.codex/agents/frontend-ux-reviewer.toml`, `.github/agents/frontend-ux-reviewer.agent.md`, `.opencode/agents/frontend-ux-reviewer.md`
+
+## `production-reviewer`
+
+Tier-5 production reviewer, used only by `/audit live`. Interprets the read-only evidence that the main agent collected from the application in service and saved as files (database advisors, RLS and index catalogue, slow statements, error logs, deployments, HTTP headers) and compares it with the code: drift between migrations and the real database, recurring production errors, failed deployments, exposed tables. Never connects to anything itself: it only reads the evidence files.
+
+- Instructions : `agent-platform/registry/agents/production-reviewer.md`
+- Préfixe des anomalies : `PROD-NNN`
+- Fichiers générés : `.cursor/agents/production-reviewer.md`, `.claude/agents/production-reviewer.md`, `.codex/agents/production-reviewer.toml`, `.github/agents/production-reviewer.agent.md`, `.opencode/agents/production-reviewer.md`

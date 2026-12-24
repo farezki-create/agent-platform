@@ -1,0 +1,572 @@
+#!/usr/bin/env python3
+"""Map a whole application for an audit (read-only, deterministic, no LLM).
+
+Reads every file tracked by git at the audited commit and writes:
+- an inventory (pages, API endpoints, tables and RLS, environment variable
+  names, external services, tests, CI) found by patterns;
+- the reviewers required for this application (audit-policy.yaml#routing);
+- for each reviewer, the files to read, split in lots small enough to be
+  read in full;
+- every file that is NOT handed to a reviewer, with the reason.
+
+Nothing is skipped silently: a file is either in a lot, in `unassigned`
+(beyond the cap of a focused reviewer, still covered by the exhaustive ones)
+or in `excluded`.
+
+With --out, each lot is also written to <out dir>/lots/<agent>--<n>.json: this
+is the file handed to the reviewer of that lot.
+
+  map-app.py --out .agent-reports/audit/app-map.json [--live]
+"""
+from __future__ import annotations
+
+import argparse
+import json
+import re
+import sys
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import aplib  # noqa: E402
+
+KINDS = ["code", "test", "config", "database", "infra", "docs", "other"]
+EXHAUSTIVE_NOTE = "exhaustive"
+
+ASSET_EXT = {".png", ".jpg", ".jpeg", ".gif", ".webp", ".avif", ".ico", ".svg", ".bmp", ".tiff",
+             ".woff", ".woff2", ".ttf", ".otf", ".eot", ".mp3", ".mp4", ".wav", ".ogg", ".webm", ".mov",
+             ".pdf", ".zip", ".gz", ".tar", ".tgz", ".7z", ".jar", ".wasm", ".bin", ".exe", ".dll",
+             ".so", ".dylib", ".pyc", ".class", ".psd", ".ai", ".sketch", ".fig", ".xlsx", ".docx", ".pptx"}
+CODE_EXT = {".ts", ".tsx", ".js", ".jsx", ".mjs", ".cjs", ".py", ".go", ".rb", ".php", ".java", ".kt",
+            ".cs", ".rs", ".swift", ".vue", ".svelte", ".astro", ".html", ".css", ".scss", ".sass",
+            ".less", ".sh", ".bash", ".dart", ".ex", ".exs", ".scala", ".c", ".cc", ".cpp", ".h",
+            ".graphql", ".gql", ".proto"}
+DB_EXT = {".sql", ".psql", ".pgsql", ".plpgsql", ".prisma"}
+DOC_EXT = {".md", ".mdx", ".txt", ".rst", ".adoc"}
+CONFIG_EXT = {".json", ".jsonc", ".yaml", ".yml", ".toml", ".ini", ".cfg", ".conf", ".env", ".properties", ".xml"}
+TEST_GLOBS = ["**/*.test.*", "**/*.spec.*", "**/__tests__/**", "tests/**", "**/tests/**", "test/**",
+              "**/test/**", "e2e/**", "**/e2e/**", "**/cypress/**", "**/test_*.py", "**/*_test.py",
+              "**/*_test.go", "**/*.stories.*"]
+INFRA_GLOBS = ["**/Dockerfile", "**/Dockerfile.*", "**/*.dockerfile", "**/docker-compose*.yml",
+               "**/docker-compose*.yaml", "**/compose*.yaml", "**/compose*.yml", "**/k8s/**",
+               "**/kubernetes/**", "**/helm/**", "**/charts/**", ".github/workflows/**", ".gitlab-ci.yml",
+               "**/*.tf", "**/*.tfvars", "**/*.hcl", "**/*.bicep", "Procfile", "scalingo.json", "app.json",
+               "fly.toml", "vercel.json", "netlify.toml", "render.yaml", "supabase/config.toml",
+               "infra/**", "infrastructure/**", "deploy/**", "deployment/**"]
+DB_GLOBS = ["**/migrations/**", "**/migration/**", "**/schema.prisma", "supabase/seed.sql"]
+DOC_GLOBS = ["docs/**", "**/docs/**", "LICENSE*", "CHANGELOG*", "**/CHANGELOG*"]
+
+SERVICES = {
+    "stripe": "Stripe (paiement)", "@stripe/stripe-js": "Stripe (paiement)", "@paddle/paddle-js": "Paddle (paiement)",
+    "@lemonsqueezy/lemonsqueezy.js": "Lemon Squeezy (paiement)",
+    "@supabase/supabase-js": "Supabase", "@supabase/ssr": "Supabase", "firebase": "Firebase",
+    "firebase-admin": "Firebase", "next-auth": "Auth.js (authentification)", "@clerk/nextjs": "Clerk (authentification)",
+    "@clerk/clerk-react": "Clerk (authentification)", "@auth0/auth0-react": "Auth0 (authentification)",
+    "resend": "Resend (e-mail)", "@sendgrid/mail": "SendGrid (e-mail)", "nodemailer": "SMTP (e-mail)",
+    "postmark": "Postmark (e-mail)", "twilio": "Twilio (SMS, téléphonie)",
+    "@sentry/react": "Sentry (erreurs)", "@sentry/nextjs": "Sentry (erreurs)", "@sentry/node": "Sentry (erreurs)",
+    "posthog-js": "PostHog (analyse d'usage)", "posthog-node": "PostHog (analyse d'usage)",
+    "mixpanel-browser": "Mixpanel (analyse d'usage)", "@amplitude/analytics-browser": "Amplitude (analyse d'usage)",
+    "@vercel/analytics": "Vercel Analytics", "openai": "OpenAI (IA)", "@anthropic-ai/sdk": "Anthropic (IA)",
+    "@mistralai/mistralai": "Mistral (IA)", "@google/generative-ai": "Google Gemini (IA)", "ai": "Vercel AI SDK (IA)",
+    "@aws-sdk/client-s3": "AWS S3 (stockage)", "aws-sdk": "AWS", "@upstash/redis": "Upstash Redis",
+    "ioredis": "Redis", "redis": "Redis", "@elevenlabs/elevenlabs-js": "ElevenLabs (voix)",
+    "algoliasearch": "Algolia (recherche)", "intercom-client": "Intercom (support)", "@hubspot/api-client": "HubSpot (CRM)",
+    "pusher": "Pusher (temps réel)", "socket.io": "Socket.IO (temps réel)",
+}
+
+RX_ROUTE = re.compile(r"""\bpath\s*[=:]\s*\{?\s*["'`]([^"'`\s]{1,200})["'`]""")
+RX_API = re.compile(r"""\b(?:app|router|server|api|route|fastify)\.(get|post|put|patch|delete|all)\(\s*["'`]([^"'`\s]{1,200})["'`]""", re.I)
+RX_PY_API = re.compile(r"""@\w+\.(get|post|put|patch|delete|route)\(\s*["']([^"'\s]{1,200})["']""", re.I)
+RX_NEXT_METHOD = re.compile(r"\bexport\s+(?:async\s+)?(?:function|const)\s+(GET|POST|PUT|PATCH|DELETE)\b")
+RX_TABLE = re.compile(r"""(?i)\bcreate\s+table\s+(?:if\s+not\s+exists\s+)?((?:["\w]+\.)?["\w]+)""")
+RX_DROP_TABLE = re.compile(r"""(?i)\bdrop\s+table\s+(?:if\s+exists\s+)?((?:["\w]+\.)?["\w]+)""")
+RX_RLS = re.compile(r"""(?i)\balter\s+table\s+(?:if\s+exists\s+)?(?:only\s+)?((?:["\w]+\.)?["\w]+)\s+enable\s+row\s+level\s+security""")
+RX_POLICY = re.compile(r"""(?i)\bcreate\s+policy\s+(?:"[^"]+"|\w+)\s+on\s+((?:["\w]+\.)?["\w]+)""")
+RX_SECDEF = re.compile(r"(?i)\bsecurity\s+definer\b")
+RX_ENV = [re.compile(r"\bprocess\.env\.([A-Z][A-Z0-9_]{2,})"),
+          re.compile(r"\bimport\.meta\.env\.([A-Z][A-Z0-9_]{2,})"),
+          re.compile(r"""\bDeno\.env\.get\(\s*["']([A-Z][A-Z0-9_]{2,})["']"""),
+          re.compile(r"""\bos\.(?:environ(?:\.get)?|getenv)\s*[\[(]\s*["']([A-Z][A-Z0-9_]{2,})["']""")]
+RX_IMPORT = re.compile(r"""(?:\bfrom\s+|\brequire\(\s*|\bimport\s*\(?\s*)['"]([^'"\s]{1,300})['"]""")
+RX_PY_IMPORT = re.compile(r"^\s*(?:from|import)\s+([A-Za-z_]\w*)", re.M)
+MANIFESTS = re.compile(r"(^|/)(package\.json|pyproject\.toml|requirements[\w.-]*\.txt)$")
+
+
+def package_name(spec: str) -> str | None:
+    """`@scope/pkg/sub`, `npm:pkg@2`, `https://esm.sh/pkg@1/x` -> package name."""
+    spec = re.sub(r"^(npm:|jsr:|node:)", "", spec)
+    if spec.startswith(("http://", "https://")):
+        parts = spec.split("/", 3)
+        spec = parts[3] if len(parts) > 3 else ""
+        spec = re.sub(r"^v\d+/", "", spec)
+    if not spec or spec.startswith((".", "/", "~", "#")):
+        return None
+    parts = spec.split("/")
+    name = "/".join(parts[:2]) if parts[0].startswith("@") and len(parts) > 1 else parts[0]
+    return re.sub(r"(?<=.)@[^/@]*$", "", name) or None
+
+
+def imports_of(text: str) -> set[str]:
+    names = {n for m in RX_IMPORT.finditer(text) if (n := package_name(m.group(1)))}
+    return names | {m.group(1) for m in RX_PY_IMPORT.finditer(text)}
+
+
+# --------------------------------------------------------------------------- #
+# Files
+# --------------------------------------------------------------------------- #
+def classify(path: str) -> str:
+    """Kind of a tracked file: one of KINDS, or 'asset'."""
+    p = Path(path)
+    ext = p.suffix.lower()
+    name = p.name.lower()
+    if ext in ASSET_EXT:
+        return "asset"
+    if aplib.match_any(path, TEST_GLOBS):
+        return "test"
+    if ext in DB_EXT or aplib.match_any(path, DB_GLOBS):
+        return "database"
+    if aplib.match_any(path, INFRA_GLOBS):
+        return "infra"
+    if ext in DOC_EXT or aplib.match_any(path, DOC_GLOBS):
+        return "docs"
+    if ext in CODE_EXT:
+        if re.search(r"\.config\.(m|c)?(j|t)s$", name) or name.startswith((".eslintrc", ".prettierrc")):
+            return "config"
+        return "code"
+    if ext in CONFIG_EXT or name.startswith((".env", ".eslintrc", ".prettierrc", ".babelrc", ".npmrc", ".nvmrc")) \
+            or name in ("makefile", ".gitignore", ".dockerignore", ".editorconfig"):
+        return "config"
+    return "other"
+
+
+def read_text(path: Path) -> str | None:
+    """File content, or None when it is not readable text."""
+    try:
+        data = path.read_bytes()
+    except OSError:
+        return None
+    if b"\0" in data[:8000]:
+        return None
+    try:
+        return data.decode("utf-8")
+    except UnicodeDecodeError:
+        return data.decode("latin-1", errors="replace")
+
+
+def list_files(root: Path) -> list[str]:
+    out = aplib.git(root, "ls-files", "-z")
+    return sorted(p for p in out.split("\0") if p)
+
+
+def scan(root: Path, policy: dict) -> tuple[list[dict], list[dict]]:
+    """(auditable files with their text, excluded files with the reason)."""
+    exc = policy["exclude"]
+    max_bytes = int(exc.get("max_file_bytes", 400_000))
+    markers = exc.get("generated_markers", [])
+    files, excluded = [], []
+    for rel in list_files(root):
+        path = root / rel
+        if path.is_symlink() or not path.is_file():
+            excluded.append({"path": rel, "reason": "not a regular file (symlink, submodule or deleted)"})
+            continue
+        pat = aplib.match_any(rel, exc.get("paths", []))
+        if pat:
+            excluded.append({"path": rel, "reason": f"generated or vendored ({pat})"})
+            continue
+        kind = classify(rel)
+        if kind == "asset":
+            excluded.append({"path": rel, "reason": "asset (image, font, media or binary)"})
+            continue
+        size = path.stat().st_size
+        if size > max_bytes:
+            excluded.append({"path": rel, "reason": f"too large to be read in full ({size} bytes > {max_bytes})"})
+            continue
+        text = read_text(path)
+        if text is None:
+            excluded.append({"path": rel, "reason": "binary content"})
+            continue
+        head = text[:600]
+        if any(m in head for m in markers):
+            excluded.append({"path": rel, "reason": "generated file (marker in its first lines)"})
+            continue
+        if kind == "docs":
+            excluded.append({"path": rel, "reason": "documentation (inventoried, not reviewed as code)"})
+            continue
+        files.append({"path": rel, "kind": kind, "bytes": size, "lines": text.count("\n") + 1, "text": text})
+    return files, excluded
+
+
+# --------------------------------------------------------------------------- #
+# Routing rules
+# --------------------------------------------------------------------------- #
+class Rule:
+    """Compiled `files` / `signal` rule of the audit policy."""
+
+    def __init__(self, rule: dict, kinds: list[str] | None = None):
+        self.kinds = set(rule.get("kinds") or kinds or [])
+        self.exts = [e.lower() for e in rule.get("extensions", [])]
+        self.paths = list(rule.get("paths", [])) + list(rule.get("uncertain_paths", []))
+        self.content = [re.compile(p, re.MULTILINE) for p in rule.get("content_patterns", [])]
+        self.imports = set(rule.get("imports", []))
+        self.selective = bool(self.exts or self.paths or self.content or self.imports)
+
+    def hits(self, f: dict) -> int:
+        """Number of signals matched by a file (0 = not selected)."""
+        if self.kinds and f["kind"] not in self.kinds:
+            return 0
+        if not self.selective:
+            return 1
+        n = 0
+        path = f["path"]
+        if any(path.lower().endswith(e) for e in self.exts):
+            n += 1
+        if aplib.match_any(path, self.paths):
+            n += 1
+        n += sum(1 for rx in self.content if rx.search(f["text"]))
+        if self.imports and self.imports & f["imports"]:
+            n += 1
+        return n
+
+
+def dependency_names(files: list[dict]) -> set[str]:
+    names: set[str] = set()
+    for f in files:
+        base = f["path"].rsplit("/", 1)[-1]
+        if base == "package.json":
+            try:
+                pkg = json.loads(f["text"])
+            except json.JSONDecodeError:
+                continue
+            for key in ("dependencies", "devDependencies", "peerDependencies"):
+                names |= set((pkg.get(key) or {}).keys())
+        elif base.startswith("requirements") and base.endswith(".txt"):
+            for line in f["text"].splitlines():
+                m = re.match(r"\s*([A-Za-z0-9_.-]+)", line)
+                if m and not line.lstrip().startswith("#"):
+                    names.add(m.group(1).lower())
+        elif base == "pyproject.toml":
+            names |= {m.group(1).lower() for m in re.finditer(r"""^\s*["']?([A-Za-z0-9_.-]+)["']?\s*[=<>~!]""", f["text"], re.M)}
+    return names
+
+
+def build_lots(agent: str, selected: list[tuple[int, dict]], lots_policy: dict,
+               max_lots: int | None) -> tuple[list[dict], list[str]]:
+    """Pack files in lots; with a cap, the best-matching files come first."""
+    max_bytes = int(lots_policy.get("max_bytes", 300_000))
+    max_files = int(lots_policy.get("max_files", 80))
+    if max_lots:
+        ordered = [f for _, f in sorted(selected, key=lambda x: (-x[0], x[1]["path"]))]
+    else:
+        ordered = [f for _, f in sorted(selected, key=lambda x: x[1]["path"])]
+    groups: list[list[dict]] = []
+    cur: list[dict] = []
+    size = 0
+    for f in ordered:
+        if cur and (size + f["bytes"] > max_bytes or len(cur) >= max_files):
+            groups.append(cur)
+            cur, size = [], 0
+        cur.append(f)
+        size += f["bytes"]
+    if cur:
+        groups.append(cur)
+    kept = groups[:max_lots] if max_lots else groups
+    dropped = [f["path"] for g in groups[len(kept):] for f in g]
+    lots = [{"id": f"{agent}#{i}", "agent": agent, "index": i,
+             "files": sorted(f["path"] for f in g), "bytes": sum(f["bytes"] for f in g)}
+            for i, g in enumerate(kept, start=1)]
+    return lots, sorted(dropped)
+
+
+def route(files: list[dict], policy: dict, review_policy: dict, known_agents: set[str],
+          live: bool) -> dict:
+    routing = policy["routing"]
+    signals: dict[str, dict] = {}
+    lots: list[dict] = []
+    unassigned: dict[str, list[str]] = {}
+    required: list[str] = []
+    notes: list[str] = []
+
+    def add(agent: str, cfg: dict, conditional: bool) -> None:
+        if agent not in known_agents:
+            notes.append(f"audit policy names unknown agent '{agent}': ignored")
+            return
+        if cfg.get("from_review_policy"):
+            base = review_policy["routing"].get("conditional", {}).get(agent)
+            if base is None:
+                notes.append(f"review policy has no routing rule for '{agent}': ignored")
+                return
+            files_rule = Rule(base, cfg.get("kinds"))
+            signal_rule = files_rule
+        else:
+            files_rule = Rule(cfg.get("files", {}))
+            signal_rule = Rule(cfg["signal"]) if cfg.get("signal") else files_rule
+        selected = [(n, f) for f in files if (n := files_rule.hits(f))]
+        if conditional:
+            evidence = [f["path"] for f in files if signal_rule.hits(f)]
+            signals[agent] = {"required": bool(evidence), "files_matching": len(evidence),
+                              "examples": evidence[:5]}
+            if not evidence:
+                return
+        else:
+            signals[agent] = {"required": True, "files_matching": len(selected), "examples": []}
+        required.append(agent)
+        agent_lots, dropped = build_lots(agent, selected, policy["lots"], cfg.get("max_lots"))
+        if not agent_lots:  # required reviewer without any matching file: it still reports
+            agent_lots = [{"id": f"{agent}#1", "agent": agent, "index": 1, "files": [], "bytes": 0}]
+        lots.extend(agent_lots)
+        if dropped:
+            unassigned[agent] = dropped
+
+    for agent, cfg in routing["always"].items():
+        add(agent, cfg or {}, conditional=False)
+    for agent, cfg in routing.get("conditional", {}).items():
+        add(agent, cfg or {}, conditional=True)
+    if live:
+        for agent in routing.get("live", []):
+            if agent not in known_agents:
+                notes.append(f"audit policy names unknown agent '{agent}': ignored")
+                continue
+            signals[agent] = {"required": True, "files_matching": 0, "examples": []}
+            required.append(agent)
+            lots.append({"id": f"{agent}#1", "agent": agent, "index": 1, "files": [], "bytes": 0,
+                         "evidence": True})
+    return {"required_agents": required, "signals": signals, "lots": lots,
+            "unassigned": unassigned, "notes": notes}
+
+
+# --------------------------------------------------------------------------- #
+# Inventory
+# --------------------------------------------------------------------------- #
+def _ident(name: str) -> str:
+    name = name.replace('"', "")
+    return name if "." in name else f"public.{name}"
+
+
+PAGES_ROUTERS = {"next", "nuxt", "astro", "gatsby"}  # frameworks where pages/ is the router
+
+
+def _file_route(path: str) -> str | None:
+    """Route of a file-based router (Next.js app/pages, SvelteKit, Astro)."""
+    m = re.match(r"(?:.*/)?(?:src/)?app/(.*?)/?page\.(?:tsx|jsx|ts|js|mdx)$", path)
+    if m is not None:
+        return "/" + re.sub(r"\([^)]*\)/?", "", m.group(1)).strip("/")
+    m = re.match(r"(?:.*/)?(?:src/)?pages/(?!api/)(.+)\.(?:tsx|jsx|ts|js|mdx|astro|vue)$", path)
+    if m is not None and not m.group(1).split("/")[-1].startswith("_"):
+        return "/" + re.sub(r"(^|/)index$", "", m.group(1)).strip("/")
+    m = re.match(r"(?:.*/)?src/routes/(.*?)/?\+page\.svelte$", path)
+    if m is not None:
+        return "/" + m.group(1).strip("/")
+    return None
+
+
+def _file_api(path: str) -> str | None:
+    m = re.match(r"(?:.*/)?(?:src/)?app/(.*?)/?route\.(?:ts|js)$", path)
+    if m is not None:
+        return "/" + m.group(1).strip("/")
+    m = re.match(r"(?:.*/)?(?:src/)?pages/(api/.+)\.(?:ts|js)$", path)
+    if m is not None:
+        return "/" + re.sub(r"/index$", "", m.group(1))
+    m = re.match(r"(?:.*/)?src/routes/(.*?)/?\+server\.(?:ts|js)$", path)
+    if m is not None:
+        return "/" + m.group(1).strip("/")
+    return None
+
+
+def inventory(files: list[dict], excluded: list[dict], deps: set[str]) -> dict:
+    pages_router = bool(PAGES_ROUTERS & deps)
+    routes: dict[str, str] = {}
+    endpoints: set[tuple[str, str, str]] = set()
+    created: dict[str, str] = {}
+    dropped: set[str] = set()
+    rls: set[str] = set()
+    policies: dict[str, int] = {}
+    secdef = 0
+    env: dict[str, list[str]] = {}
+    services: set[str] = {SERVICES[d] for d in deps if d in SERVICES}
+    migrations = 0
+    edge: set[str] = set()
+
+    for f in files:
+        path, text, kind = f["path"], f["text"], f["kind"]
+        if kind in ("code", "config"):
+            in_pages = bool(re.search(r"(^|/)pages/", path))
+            fr = _file_route(path) if pages_router or not in_pages else None
+            if fr is not None:
+                routes.setdefault(fr or "/", path)
+            fa = _file_api(path) if pages_router or not in_pages else None
+            if fa is not None:
+                methods = sorted(set(RX_NEXT_METHOD.findall(text))) or ["*"]
+                for m in methods:
+                    endpoints.add((m, fa, path))
+            if path.endswith((".tsx", ".jsx", ".ts", ".js", ".vue", ".svelte")):
+                for m in RX_ROUTE.finditer(text):
+                    if m.group(1).startswith(("/", "*", ":")):
+                        routes.setdefault(m.group(1), path)
+            for m in RX_API.finditer(text):
+                if m.group(2).startswith("/"):
+                    endpoints.add((m.group(1).upper(), m.group(2), path))
+            if path.endswith(".py"):
+                for m in RX_PY_API.finditer(text):
+                    endpoints.add((m.group(1).upper().replace("ROUTE", "*"), m.group(2), path))
+            for name in f["imports"]:
+                if name in SERVICES:
+                    services.add(SERVICES[name])
+        m = re.match(r"supabase/functions/([^/_][^/]*)/", path)
+        if m:
+            edge.add(m.group(1))
+        if kind == "database" or path.endswith(".sql"):
+            if "/migrations/" in path or "/migration/" in path:
+                migrations += 1
+            for m in RX_TABLE.finditer(text):
+                created.setdefault(_ident(m.group(1)), path)
+            dropped |= {_ident(m.group(1)) for m in RX_DROP_TABLE.finditer(text)}
+            rls |= {_ident(m.group(1)) for m in RX_RLS.finditer(text)}
+            for m in RX_POLICY.finditer(text):
+                t = _ident(m.group(1))
+                policies[t] = policies.get(t, 0) + 1
+            secdef += len(RX_SECDEF.findall(text))
+        if kind != "test":
+            for rx in RX_ENV:
+                for m in rx.finditer(text):
+                    env.setdefault(m.group(1), [])
+                    if path not in env[m.group(1)] and len(env[m.group(1)]) < 3:
+                        env[m.group(1)].append(path)
+
+    tables = sorted(t for t in created if t not in dropped)
+    code_files = [f for f in files if f["kind"] == "code"]
+    test_files = [f for f in files if f["kind"] == "test"]
+    all_paths = [f["path"] for f in files] + [e["path"] for e in excluded]
+    return {
+        "note": "found by patterns in the source code: indicative, not exhaustive",
+        "pages": [{"route": r, "file": p} for r, p in sorted(routes.items())],
+        "api_endpoints": [{"method": m, "path": p, "file": f} for m, p, f in sorted(endpoints)],
+        "edge_functions": sorted(edge),
+        "database": {
+            "migrations": migrations,
+            "tables": [{"name": t, "file": created[t], "rls_enabled": t in rls, "policies": policies.get(t, 0)}
+                       for t in tables],
+            "tables_without_rls": [t for t in tables if t not in rls],
+            "tables_with_rls_without_policy": [t for t in tables if t in rls and not policies.get(t)],
+            "security_definer_occurrences": secdef,
+        },
+        "environment_variables": [{"name": n, "files": env[n]} for n in sorted(env)],
+        "external_services": sorted(services),
+        "dependencies": len(deps),
+        "tests": {
+            "test_files": len(test_files),
+            "code_files": len(code_files),
+            "test_lines": sum(f["lines"] for f in test_files),
+            "code_lines": sum(f["lines"] for f in code_files),
+            "e2e": any(aplib.match_any(p, ["e2e/**", "**/e2e/**", "**/cypress/**", "**/playwright.config.*"])
+                       for p in all_paths),
+        },
+        "ci": sorted(p for p in all_paths if p.startswith(".github/workflows/") or p == ".gitlab-ci.yml"),
+        "documentation": sorted(e["path"] for e in excluded if e["reason"].startswith("documentation"))[:200],
+    }
+
+
+# --------------------------------------------------------------------------- #
+def build(root: Path, live: bool = False, commit: str | None = None) -> dict:
+    paths = aplib.platform_paths(root)
+    policy = aplib.load_yaml(paths["audit_policy"])
+    review_policy = aplib.load_review_policy(paths)
+    known = {a["id"] for a in aplib.agents_for(aplib.load_yaml(paths["agents_registry"]), "audit")}
+    files, excluded = scan(root, policy)
+    deps = dependency_names(files)
+    for f in files:  # a dependency declared in a manifest counts as an import by that manifest
+        f["imports"] = deps if MANIFESTS.search(f["path"]) else imports_of(f["text"])
+    routed = route(files, policy, review_policy, known, live)
+    dirty = [ln for ln in aplib.git(root, "status", "--porcelain", "--untracked-files=no").splitlines() if ln.strip()]
+    if dirty:
+        routed["notes"].append(f"{len(dirty)} tracked file(s) differ from the commit: the files read are those of "
+                               "the working tree, not exactly those of the audited commit")
+    stack = aplib.load_script("detect-stack").detect(root)
+    stack.pop("root", None)
+    by_kind = {k: {"files": 0, "lines": 0} for k in KINDS if k != "docs"}
+    for f in files:
+        by_kind[f["kind"]]["files"] += 1
+        by_kind[f["kind"]]["lines"] += f["lines"]
+    in_lots = {p for lot in routed["lots"] for p in lot["files"]}
+    orphans = sorted(f["path"] for f in files if f["path"] not in in_lots)
+    return {
+        "schema": "app-map/1",
+        "policy_version": int(policy.get("version", 1)),
+        "commit_sha": commit or aplib.head_sha(root),
+        "live": bool(live),
+        "summary": {
+            "files_tracked": len(files) + len(excluded),
+            "files_to_read": len(in_lots),
+            "files_excluded": len(excluded),
+            "lines_to_read": sum(f["lines"] for f in files if f["path"] in in_lots),
+            "by_kind": by_kind,
+        },
+        "stack": stack,
+        "inventory": inventory(files, excluded, deps),
+        **routed,
+        # auditable files that no reviewer receives (should stay empty: the
+        # exhaustive reviewers take every code, config, database and infra file)
+        "orphans": orphans,
+        "excluded": excluded,
+    }
+
+
+def write_lots(result: dict, directory: Path) -> None:
+    directory.mkdir(parents=True, exist_ok=True)
+    for old in directory.glob("*--*.json"):
+        old.unlink()
+    for lot in result["lots"]:
+        (directory / f"{lot['agent']}--{lot['index']}.json").write_text(
+            aplib.dump_json({**lot, "commit_sha": result["commit_sha"]}), encoding="utf-8")
+
+
+def to_markdown(m: dict) -> str:
+    inv, s = m["inventory"], m["summary"]
+    out = ["# Cartographie de l'application", "",
+           f"- Commit : `{m['commit_sha']}`",
+           f"- Fichiers suivis : {s['files_tracked']} ; à lire : {s['files_to_read']} "
+           f"({s['lines_to_read']} lignes) ; exclus : {s['files_excluded']}",
+           f"- Pages : {len(inv['pages'])} ; points d'API : {len(inv['api_endpoints'])} ; "
+           f"Edge Functions : {len(inv['edge_functions'])}",
+           f"- Tables : {len(inv['database']['tables'])} (sans RLS : {len(inv['database']['tables_without_rls'])}) ; "
+           f"migrations : {inv['database']['migrations']}",
+           f"- Services externes : {', '.join(inv['external_services']) or '—'}",
+           f"- Tests : {inv['tests']['test_files']} fichier(s) pour {inv['tests']['code_files']} fichier(s) de code",
+           "", "## Relecteurs et lots", "", "| Relecteur | Lots | Fichiers | Non attribués (plafond) |", "|---|---|---|---|"]
+    for agent in m["required_agents"]:
+        lots = [lot for lot in m["lots"] if lot["agent"] == agent]
+        out.append(f"| `{agent}` | {len(lots)} | {sum(len(lot['files']) for lot in lots)} | "
+                   f"{len(m['unassigned'].get(agent, []))} |")
+    return "\n".join(out) + "\n"
+
+
+def main(argv=None) -> int:
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("--root", type=Path, default=None, help="repository root (default: auto)")
+    ap.add_argument("--live", action="store_true", help="also require the production reviewer (/audit live)")
+    ap.add_argument("--commit", help="commit SHA to record (default: HEAD)")
+    ap.add_argument("--out", type=Path, help="write JSON here instead of stdout")
+    ap.add_argument("--markdown", action="store_true", help="print a summary instead of the JSON")
+    args = ap.parse_args(argv)
+    root = (args.root or Path.cwd()).resolve()
+    try:
+        root = Path(aplib.git(root, "rev-parse", "--show-toplevel").strip())
+    except RuntimeError:
+        print("map-app: not a git repository (the audit reads the files tracked by git)", file=sys.stderr)
+        return 3
+    result = build(root, live=args.live, commit=args.commit)
+    if not result["commit_sha"]:
+        print("map-app: the repository has no commit yet", file=sys.stderr)
+        return 3
+    text = aplib.dump_json(result)
+    if args.out:
+        args.out.parent.mkdir(parents=True, exist_ok=True)
+        args.out.write_text(text, encoding="utf-8")
+        write_lots(result, args.out.parent / "lots")
+        sys.stderr.write(to_markdown(result))
+    else:
+        sys.stdout.write(to_markdown(result) if args.markdown else text)
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

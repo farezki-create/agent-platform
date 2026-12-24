@@ -19,6 +19,7 @@ import aplib  # noqa: E402
 
 ID_RX = re.compile(r"^[a-z0-9]+(-[a-z0-9]+)*$")
 MANDATORY = {"code-reviewer", "security-reviewer"}
+MODES = {"review", "audit"}
 
 
 class Report:
@@ -68,6 +69,9 @@ def check_registry(root: Path, r: Report) -> dict:
                 r.err(f"agent {aid}: delegates to unknown agent '{d}'")
         if len(a.get("description", "")) > 1024:
             r.err(f"agent {aid}: description longer than 1024 characters")
+        modes = a.get("modes", ["review"])
+        if not isinstance(modes, list) or not modes or not set(modes) <= MODES:
+            r.err(f"agent {aid}: modes must be a non-empty subset of {sorted(MODES)}")
     for cmd in reg.get("commands", []):
         if cmd.get("agent") and cmd["agent"] not in ids:
             r.err(f"command {cmd['id']}: unknown agent {cmd['agent']}")
@@ -77,13 +81,13 @@ def check_registry(root: Path, r: Report) -> dict:
 def check_policies(root: Path, reg: dict, r: Report) -> None:
     paths = aplib.platform_paths(root)
     pol = aplib.load_yaml(paths["review_policy"])
-    ids = {a["id"] for a in reg["agents"]}
+    ids = {a["id"] for a in aplib.agents_for(reg, "review")}
     always = set(pol["routing"]["always"])
     if not MANDATORY <= always:
         r.err(f"review-policy: routing.always must contain {sorted(MANDATORY)} (security review is mandatory)")
     for a in always | set(pol["routing"].get("conditional", {})):
         if a not in ids:
-            r.err(f"review-policy: unknown agent '{a}'")
+            r.err(f"review-policy: unknown agent '{a}' (or agent without mode 'review')")
     for agent, rule in pol["routing"].get("conditional", {}).items():
         for rx in rule.get("content_patterns", []):
             try:
@@ -108,6 +112,63 @@ def check_policies(root: Path, reg: dict, r: Report) -> None:
     for needed in ("git push*", "git commit*", "terraform apply*", "terraform destroy*"):
         if needed not in rev.get("shell_deny", []):
             r.err(f"permissions-policy: reviewer shell_deny must contain '{needed}'")
+
+
+def check_audit_policy(root: Path, reg: dict, r: Report) -> None:
+    """Routing, scores and, above all, read-only live operations of /audit."""
+    pol = aplib.load_yaml(root / "agent-platform" / "policies" / "audit-policy.yaml")
+    ids = {a["id"] for a in aplib.agents_for(reg, "audit")}
+    routing = pol["routing"]
+    always, conditional = routing["always"], routing.get("conditional", {})
+    routed = set(always) | set(conditional) | set(routing.get("live", []))
+    if not MANDATORY <= set(always):
+        r.err(f"audit-policy: routing.always must contain {sorted(MANDATORY)}")
+    for a in sorted(routed - ids):
+        r.err(f"audit-policy: unknown agent '{a}' (or agent without mode 'audit')")
+    for a in sorted(ids - routed):
+        r.err(f"audit-policy: agent '{a}' has mode 'audit' but is never routed")
+    exhaustive: set[str] = set()
+    for agent, cfg in {**always, **conditional}.items():
+        for rule in (cfg.get("files") or {}, cfg.get("signal") or {}):
+            for rx in rule.get("content_patterns", []):
+                try:
+                    re.compile(rx)
+                except re.error as exc:
+                    r.err(f"audit-policy: invalid regex for {agent}: {rx} ({exc})")
+        files = cfg.get("files") or {}
+        if agent in always and not cfg.get("max_lots") and set(files) == {"kinds"}:
+            exhaustive |= set(files["kinds"])
+    missing = {"code", "test", "config", "database", "infra", "other"} - exhaustive
+    if missing:
+        r.err(f"audit-policy: files of kind {sorted(missing)} have no exhaustive reviewer: they could be left unread")
+
+    schema = aplib.load_json(aplib.platform_paths(root)["review_schema"])
+    categories = set(schema["$defs"]["finding"]["properties"]["category"]["enum"])
+    seen: dict[str, str] = {}
+    for domain, cfg in pol["domains"].items():
+        if cfg.get("lead") not in ids:
+            r.err(f"audit-policy: domain {domain}: unknown lead '{cfg.get('lead')}'")
+        for c in cfg["categories"]:
+            if c in seen:
+                r.err(f"audit-policy: category '{c}' is in both {seen[c]} and {domain}")
+            seen[c] = domain
+    if set(seen) != categories:
+        r.err(f"audit-policy: domains must cover exactly the finding categories (difference: {sorted(set(seen) ^ categories)})")
+    if set(pol["scoring"]["penalties"]) != set(aplib.SEVERITIES):
+        r.err("audit-policy: scoring.penalties must list every severity")
+
+    op_ids: set[str] = set()
+    for source, cfg in pol["live"]["sources"].items():
+        for op in cfg.get("operations", []) + cfg.get("sql", []):
+            if not ID_RX.match(op["id"]) or op["id"] in op_ids or op["id"] in ("target", "skipped"):
+                r.err(f"audit-policy: live operation id '{op['id']}' is invalid, reserved or used twice")
+            op_ids.add(op["id"])
+        for q in cfg.get("sql", []):
+            for e in aplib.readonly_sql_errors(q["sql"], pol["live"]):
+                r.err(f"audit-policy: live query {q['id']} ({source}): {e}")
+            tpl = q.get("finding")
+            if tpl and (tpl["severity"] not in aplib.SEVERITIES or tpl["category"] not in categories):
+                r.err(f"audit-policy: live query {q['id']}: invalid finding severity or category")
 
 
 def check_skills(root: Path, r: Report) -> None:
@@ -142,7 +203,7 @@ def check_skills(root: Path, r: Report) -> None:
 
 def check_schemas(root: Path, r: Report) -> None:
     paths = aplib.platform_paths(root)
-    for key in ("review_schema", "gate_schema"):
+    for key in ("review_schema", "gate_schema", "audit_schema"):
         try:
             schema = aplib.load_json(paths[key])
         except json.JSONDecodeError as exc:
@@ -215,6 +276,7 @@ def main(argv=None) -> int:
     r = Report()
     reg = check_registry(root, r)
     check_policies(root, reg, r)
+    check_audit_policy(root, reg, r)
     check_skills(root, r)
     check_schemas(root, r)
     check_readonly(root, reg, r)

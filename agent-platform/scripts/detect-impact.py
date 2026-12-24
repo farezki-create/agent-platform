@@ -219,7 +219,7 @@ def main(argv: list[str] | None = None) -> int:
     paths = aplib.platform_paths(root)
     policy = aplib.load_review_policy(paths)
     agents_reg = aplib.load_yaml(paths["agents_registry"])
-    known = {a["id"] for a in agents_reg["agents"]}
+    known = {a["id"] for a in aplib.agents_for(agents_reg, "review")}  # audit-only agents never review a diff
     unknown = [a for a in args.extra_agent if a not in known]
     if unknown:
         print(f"unknown agent(s): {', '.join(unknown)}", file=sys.stderr)

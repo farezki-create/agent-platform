@@ -68,8 +68,9 @@ def platform_paths(root: Path) -> dict[str, Path]:
       another repository (PLATFORM_DIR is then the plugin root).
     Policies are taken from the analysed repository when it has its own
     `agent-platform/policies/<file>`, else from the platform defaults; see
-    load_review_policy() for the floor a repository cannot lower. Schemas and
-    the permissions policy always come from the platform itself.
+    load_review_policy() for the floor a repository cannot lower. Schemas,
+    the permissions policy and the audit policy (which lists the operations
+    allowed against a live application) always come from the platform itself.
     """
     p = root / "agent-platform"
 
@@ -88,6 +89,8 @@ def platform_paths(root: Path) -> dict[str, Path]:
         "exceptions": pick("policies/exceptions.yaml"),
         "review_schema": PLATFORM_DIR / "schemas" / "review-result.schema.json",
         "gate_schema": PLATFORM_DIR / "schemas" / "quality-gate.schema.json",
+        "audit_policy": PLATFORM_DIR / "policies" / "audit-policy.yaml",
+        "audit_schema": PLATFORM_DIR / "schemas" / "audit-report.schema.json",
         "default_review_policy": PLATFORM_DIR / "policies" / "review-policy.yaml",
         "default_security_policy": PLATFORM_DIR / "policies" / "security-policy.yaml",
         "skills_dir": root / ".agents" / "skills",
@@ -473,6 +476,70 @@ def head_sha(root: Path, ref: str = "HEAD") -> str | None:
         return git(root, "rev-parse", ref).strip() or None
     except RuntimeError:
         return None
+
+
+def agents_for(registry: dict, mode: str) -> list[dict]:
+    """Agents of the registry used in `mode` ('review' or 'audit')."""
+    return [a for a in registry["agents"] if mode in a.get("modes", ["review"])]
+
+
+# Read-only SQL allowed against a live database (see audit-policy.yaml#live).
+_SQL_FORBIDDEN = set(
+    "insert update delete drop alter create grant revoke truncate copy call do set vacuum refresh comment lock "
+    "into execute prepare listen notify reindex cluster analyze explain table with merge".split())
+_SQL_NOT_CALLS = set(
+    "exists in and or not where on any all from join select as by then when else case having over filter "
+    "union except intersect distinct between is limit offset".split())
+_SQL_END_FROM = {"where", "group", "order", "having", "limit", "offset", "union", "except", "intersect", "window"}
+_SQL_TOKEN = re.compile(r"[a-z_][a-z0-9_.]*|\d+(?:\.\d+)?|\S", re.I)
+
+
+def readonly_sql_errors(sql: str, live_policy: dict) -> list[str]:
+    """Why `sql` may not be run against a live database (empty list == allowed).
+
+    Allowed: one plain SELECT statement, reading only the catalogue and
+    statistics relations and calling only the functions named in the audit
+    policy (so no business table, no pg_read_file, dblink, set_config...).
+    Deliberately stricter than SQL: what is not recognised is refused.
+    """
+    errors: list[str] = []
+    text = sql.strip()
+    for bad in (";", "--", "/*", '"', "\\", "$"):
+        if bad in text:
+            errors.append(f"'{bad}' is not allowed (one statement, no comment, no quoted identifier, no escape)")
+    text = re.sub(r"'(?:[^']|'')*'", " 0 ", text)  # string literals are data
+    if "'" in text:
+        errors.append("unbalanced quote")
+    tokens = [m.group(0).lower() for m in _SQL_TOKEN.finditer(text)]
+    if not tokens or tokens[0] != "select":
+        errors.append("must start with SELECT")
+    forbidden = sorted(set(tokens) & _SQL_FORBIDDEN)
+    if forbidden:
+        errors.append(f"forbidden keyword(s): {', '.join(forbidden)}")
+    relations = {r.lower() for r in live_policy.get("allowed_relations", [])}
+    functions = {f.lower() for f in live_policy.get("allowed_functions", [])}
+    in_from = [False]  # one entry per parenthesis depth
+    for i, tok in enumerate(tokens):
+        nxt = tokens[i + 1] if i + 1 < len(tokens) else ""
+        if tok == "(":
+            in_from.append(False)
+        elif tok == ")":
+            if len(in_from) == 1:
+                errors.append("unbalanced parenthesis")
+                break
+            in_from.pop()
+        elif tok in _SQL_END_FROM:
+            in_from[-1] = False
+        elif tok == "," and in_from[-1]:
+            errors.append("comma joins are not allowed (use JOIN so that every relation is checked)")
+        if tok in ("from", "join"):
+            in_from[-1] = True
+            subquery = nxt == "(" and tokens[i + 2:i + 3] == ["select"]
+            if not subquery and nxt not in relations:
+                errors.append(f"relation '{nxt}' is not a catalogue or statistics relation allowed by the policy")
+        elif nxt == "(" and re.match(r"[a-z_]", tok) and tok not in _SQL_NOT_CALLS and tok not in functions:
+            errors.append(f"function '{tok}' is not allowed by the policy")
+    return list(dict.fromkeys(errors))
 
 
 def load_script(name: str):

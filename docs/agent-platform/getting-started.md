@@ -38,6 +38,7 @@ Utilisation, dans n'importe quel dépôt Git :
 | `/agent-platform:review [base]` | revue avec routage automatique + Quality Gate |
 | `/agent-platform:review-full [base]` | toutes les revues |
 | `/agent-platform:review-security`, `…:review-postgresql`, `…:review-terraform`, `…:review-ai` | une revue ciblée (sans verdict de merge) |
+| `/agent-platform:audit [live]` | audit de l'application entière : notes, priorités, feuille de route (section 5) |
 | `@agent-agent-platform:security-reviewer` | appeler un relecteur directement |
 
 Fonctionnement :
@@ -139,6 +140,7 @@ sous-agents Tier 5. Le Quality Gate est identique dans les deux cas.
 | `/review-postgresql [base]` | postgresql-code-review seul (même règle) |
 | `/review-terraform [base]` | terraform-iac-reviewer seul (même règle) |
 | `/review-ai [base]` | ai-llm-reviewer seul (même règle) : prompts, appels de modèles, données envoyées aux fournisseurs, preuves techniques AI Act |
+| `/audit [live]` | audit de l'application **entière** (section 5) : pas un verdict de merge |
 
 Scripts utiles en direct :
 
@@ -150,7 +152,45 @@ python3 agent-platform/scripts/detect-impact.py --base origin/main --head HEAD
 python3 agent-platform/scripts/quality-gate.py --reports .agent-reports --commit "$(git rev-parse HEAD)" --base origin/main --markdown .agent-reports/quality-gate.md
 ```
 
-## 5. Intégration CI/CD
+## 5. Auditer une application entière
+
+`/review` juge un changement ; `/audit` juge l'application telle qu'elle est au
+dernier commit.
+
+| Commande | Lit |
+|---|---|
+| `/audit` | le code suivi par Git, plus lint, types, tests et `npm audit` s'ils sont disponibles |
+| `/audit live` | la même chose, plus l'application en service, en lecture seule |
+
+Déroulement : cartographie (pages, fonctions, tables, services externes),
+répartition des fichiers en lots, relecteurs en parallèle, puis calcul du rapport
+par `audit-report.py`. Résultat dans `.agent-reports/audit/` : `audit.md` (à lire)
+et `audit.json`. L'audit suivant s'y compare.
+
+Comment lire le rapport :
+
+- Un domaine sans rapport valide est « non évalué », **jamais noté**. Un fichier
+  non lu ou un lot sans réponse rend l'audit « PARTIEL ».
+- « confirmé » : démontré dans le code ou en service. « à vérifier » : plausible,
+  à contrôler avant de corriger.
+- La note sert à suivre l'évolution d'une même application, pas à comparer deux
+  applications.
+
+Durée et coût : au moins un relecteur par domaine concerné, plusieurs sur une
+grosse application (lots de 300 Ko). La commande annonce le nombre de lots avant
+de commencer.
+
+Mode `live` : la commande demande de confirmer le projet visé (Supabase, Vercel,
+Sentry, URL publique), puis n'utilise que les opérations listées dans
+`audit-policy.yaml` : requêtes sur le catalogue PostgreSQL (jamais le contenu de
+vos tables), journaux, déploiements, erreurs, en-têtes HTTP. Les connecteurs
+correspondants doivent être branchés ; une source absente est « SKIPPED ». Les
+journaux sont filtrés (e-mails, adresses IP, jetons) au moment de la validation :
+ils passent donc avant cela par la conversation. **N'utilisez pas `live` sur une
+application contenant des données de santé ou autres données sensibles sans avoir
+vérifié que vous y êtes autorisé.**
+
+## 6. Intégration CI/CD
 
 `.github/workflows/agent-review.yml` contient deux jobs :
 
@@ -183,7 +223,7 @@ Autres CI : appeler la même commande.
 python3 agent-platform/scripts/run-review.py --base origin/main --head HEAD --runner claude
 ```
 
-## 6. Tests
+## 7. Tests
 
 ```bash
 python3 -m unittest discover -s agent-platform/tests -v
