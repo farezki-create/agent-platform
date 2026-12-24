@@ -25,7 +25,8 @@ live_mod = aplib.load_script("live-evidence")
 audit_mod = aplib.load_script("audit-report")
 map_mod = aplib.load_script("map-app")
 SECURITY = aplib.load_yaml(SRC / "agent-platform/policies/security-policy.yaml")
-FAKE_KEY = "AKIA" + "ABCDEFGHIJKLMNOP"
+FAKE_KEY = "AKIA" + "ABCDEFGHIJKLMNOP"  # built in parts: fake values must not trip the secret scan
+FAKE_DB_URL = "postgres://u:" + "hunter22" + "@db/x"
 
 
 @contextlib.contextmanager
@@ -413,7 +414,7 @@ class ProjectAndStaticChecks(AuditRepo):
     def test_command_output_is_cleaned_before_it_is_reported(self):
         pad = "z" * 1480  # the cut falls inside the secret
         self.repo.write("package.json", json.dumps({"scripts": {
-            "lint": f"echo key {FAKE_KEY} {pad} && echo postgres://u:hunter22@db/x && echo jean@exemple.fr $MY_TOKEN && exit 1"}}))
+            "lint": f"echo key {FAKE_KEY} {pad} && echo {FAKE_DB_URL} && echo jean@exemple.fr $MY_TOKEN && exit 1"}}))
         (self.repo.path / "node_modules").mkdir()
         out = self.script("run-project-checks.py", env=dict(os.environ, MY_TOKEN="plainvalue")).stdout
         for leaked in ("ABCDEFGHIJKLMNOP", "GHIJKLMNOP", "hunter22", "jean@exemple.fr", "plainvalue"):
@@ -511,7 +512,7 @@ class LiveEvidence(unittest.TestCase):
         for text, leaked in (("from 2001:db8:85a3::8a2e:370:7334 ok", "8a2e"), ("tel +33 6 12 34 56 78", "34 56"),
                              ("tel 06.12.34.56.78", "12.34"), ("Key (email, name)=(x, Jean Dupont) already exists.", "Dupont"),
                              ("Failing row contains (1, Jean Dupont, null).", "Dupont"),
-                             ("postgres://app:s3cr3t@db/x", "s3cr3t"), ("password=hunter2222", "hunter2222")):
+                             (FAKE_DB_URL, "hunter22"), ("password=hunter2222", "hunter2222")):
             self.assertNotIn(leaked, aplib.scrub(text, patterns), text)
         self.assertEqual(aplib.scrub({"password": "ab"}, patterns), {"password": "<secret>"})
         for kept in ("2026-01-01T10:20:30+00:00", "(auth.uid() = user_id)", "c.oid::regclass", "duration 1234567890 ms"):
