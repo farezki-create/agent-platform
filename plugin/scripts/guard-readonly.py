@@ -49,6 +49,48 @@ def load_profile(root: Path, name: str) -> dict:
     return prof
 
 
+def unquoted_errors(segment: str) -> str | None:
+    """Expansions the shell does after our check, and that could make an option appear."""
+    quote, start, escaped = "", True, False
+    for i, c in enumerate(segment):
+        if escaped:
+            escaped = False
+        elif c == "\\" and quote != "'":
+            escaped = True
+        elif quote:
+            if c == quote:
+                quote = ""
+        elif c in "'\"":
+            quote = c
+        elif c == "$" and segment[i + 1:i + 2] in ("'", '"'):
+            return "$'...' or $\"...\" quoting"
+        elif c == "{" and segment[i - 1:i] != "@":
+            return "brace expansion (quote the word)"
+        elif c in "*?[" and start:
+            return "a word starting with a wildcard (write ./* or quote it)"
+        start = not quote and c.isspace()
+    return None
+
+
+def _is(words: list[str], pattern: str) -> bool:
+    """The command is the one named by the pattern (`git diff*` is not `git difftool`)."""
+    base = pattern.rstrip("*").split()
+    return words[:len(base)] == base
+
+
+def argument_error(words: list[str], profile: dict) -> str | None:
+    for command, regexes in profile.get("forbidden_args", {}).items():
+        n = len(command.split())
+        if words[:n] == command.split():
+            for w in words[n:]:
+                if any(re.search(rx, w) for rx in regexes):
+                    return f"option {w.split('=')[0][:40]!r} of {command} can write a file or run a program"
+    limit = profile.get("max_file_args", {}).get(words[0]) if words else None
+    if limit is not None and sum(1 for w in words[1:] if not w.startswith("-") and not w.isdigit()) > limit:
+        return f"{words[0]}: a second file would be written"
+    return None
+
+
 def check_command(command: str, profile: dict) -> tuple[bool, str]:
     cmd = SAFE_REDIRECTS.sub("", command.strip())
     cmd = _OWN_SCRIPT.sub(r"agent-platform/scripts/\2", cmd)
@@ -65,9 +107,9 @@ def check_command(command: str, profile: dict) -> tuple[bool, str]:
             words = shlex.split(segment)
         except ValueError:
             return False, "unparsable command"
-        if words and words[0] == "find" and any(w in profile.get("find_forbidden_args", []) for w in words):
-            return False, "find with an action argument is not allowed"
-        if not any(fnmatch.fnmatchcase(segment, pat) for pat in profile.get("shell_allow", [])):
+        if why := unquoted_errors(segment) or argument_error(words, profile):
+            return False, why
+        if not any(fnmatch.fnmatchcase(segment, pat) and _is(words, pat) for pat in profile.get("shell_allow", [])):
             return False, f"command not in the read-only allow list: {segment[:80]}"
     return True, "allowed"
 

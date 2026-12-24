@@ -36,21 +36,29 @@ profiles:
       - "jq *"
       - "python3 agent-platform/scripts/detect-stack.py*"
       - "python3 agent-platform/scripts/detect-impact.py*"
-      - "python3 agent-platform/scripts/run-static-analysis.py*"
       - "python3 agent-platform/scripts/quality-gate.py*"
-      - "semgrep *"
-      - "gitleaks *"
-      - "trivy *"
-      - "sqlfluff lint*"
-      - "squawk *"
-      - "tflint*"
-      - "checkov *"
-      - "conftest test*"
-      - "terraform fmt -check*"
-      - "terraform validate*"
+      # No scanner or linter here: they load the configuration of the analysed
+      # repository (which can name code to run) or reach the network. The main
+      # agent runs them with run-static-analysis.py; reviewers read its report.
     # Explicitly forbidden, checked before the allow list.
     shell_deny:
       - "git push*"
+      - "git difftool*"
+      - "git * --output=*"
+      - "git * --output *"
+      - "git * --ext-diff*"
+      - "git grep -O*"
+      - "git grep * -O*"
+      - "git grep *--open-files*"
+      - "rg *--pre *"
+      - "rg *--pre=*"
+      - "rg *--hostname-bin*"
+      - "sort *--compress-program*"
+      - "sort *--output*"
+      - "sort *-o *"
+      - "find * -ok*"
+      - "find * -fprint*"
+      - "find * -fls*"
       - "git commit*"
       - "git reset*"
       - "git checkout*"
@@ -91,7 +99,18 @@ profiles:
       - "gh api*"
       - "find * -delete*"
       - "find * -exec*"
-    find_forbidden_args: ["-delete", "-exec", "-execdir", "-ok", "-fprint"]
+    # Options that run a program or write a file. Command -> regular expressions
+    # tested on each word (after quotes are resolved); abbreviations included.
+    forbidden_args:
+      git: ['^--o(u(t(p(ut?)?)?)?)?(=|$)', '^--op', '^--ext-', '^--textconv']
+      git grep: ['^-[^-efABCm]*O']
+      rg: ['^--pre(=|$)', '^--hostname-bin']
+      sort: ['^--o', '^--c(o(m(p.*)?)?)?(=|$)', '^-[^-ktST]*o']
+      find: ['^-(delete|exec|ok|fprint|fls)']
+      python3: ['^--o(ut?)?(=|$)']
+      python3 agent-platform/scripts/quality-gate.py: ['^--m']
+    # Commands whose nth file argument is written.
+    max_file_args: {uniq: 1}
 
   orchestrator:
     description: Read-only analysis plus delegation to specialist reviewers.

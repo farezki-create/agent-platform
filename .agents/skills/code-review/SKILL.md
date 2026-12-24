@@ -57,7 +57,7 @@ Revue de code générale d'un diff, d'une branche ou d'une PR : bugs, régressio
 ## Outils autorisés
 
 - Lecture : Read, Grep, Glob, `git diff`, `git log`, `git show`, `git blame`.
-- Scripts : `detect-stack.py`, `detect-impact.py`, `run-static-analysis.py` (lecture seule).
+- Scripts : `detect-stack.py`, `detect-impact.py` (lecture seule) ; résultats de `run-static-analysis.py` dans `static-analysis.json`.
 - Lint/typecheck/tests du dépôt uniquement en CI ou si l'appelant l'autorise (ils peuvent écrire des caches).
 
 ## Contraintes

@@ -21,6 +21,18 @@ journaux sont écrits par ce même agent d'après la réponse de l'utilisateur :
 script ne peut pas vérifier cette réponse ; le vrai garde-fou est un connecteur
 réglé en lecture seule. Cette politique vient
 toujours de la plateforme : un dépôt audité ne peut pas la remplacer.
+Les preuves restent dans `.agent-reports/audit/live` jusqu'à l'audit suivant ou à
+`live-evidence.py --purge`, que la commande propose à la fin : ne les gardez pas
+plus longtemps que nécessaire. Le script ne sait pas quel fournisseur de modèle les
+lit ni dans quel pays : c'est à vous de le vérifier avant de lancer `live`.
+
+**Outils des relecteurs** : lecture seule (git, recherche, `jq`). Les analyseurs
+(Semgrep, Trivy, SQLFluff, Checkov…) chargent la configuration du dépôt analysé ou
+vont sur le réseau : l'agent principal les lance avec `run-static-analysis.py`, les
+relecteurs lisent son rapport. `guard-readonly.py` refuse aussi les options qui
+écrivent un fichier ou lancent un programme (`git grep -O`, `rg --pre`, `sort -o`…).
+Dans les outils sans ce contrôle à l'exécution, seules les règles natives générées
+s'appliquent.
 
 ## Matrice de routage
 

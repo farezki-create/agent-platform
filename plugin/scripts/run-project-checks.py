@@ -95,6 +95,21 @@ def plan(root: Path, stack: dict) -> tuple[dict[str, list[str]], str | None]:
     return commands, blocker
 
 
+def shell_text(root: Path, cmd: list[str]) -> list[str]:
+    """What the repository really runs behind `cmd`: the user accepts this text, not the name of a script.
+
+    JSON strings in ASCII: no control or invisible character can hide a part of it.
+    """
+    if cmd[1:2] != ["run"]:
+        return ["runs the code of the repository (tests, conftest.py, configuration)"]
+    try:
+        scripts = json.loads((root / "package.json").read_text(encoding="utf-8")).get("scripts")
+    except (OSError, ValueError, AttributeError):
+        scripts = None
+    scripts = scripts if isinstance(scripts, dict) else {}
+    return [f"{name} = {json.dumps(scripts[name])}" for name in (f"pre{cmd[2]}", cmd[2], f"post{cmd[2]}") if name in scripts]
+
+
 def coverage_stamp(root: Path) -> tuple | None:
     """Identity of the coverage file: unchanged by a run, it says nothing about that run."""
     try:
@@ -145,6 +160,9 @@ def main(argv=None) -> int:
         for role in wanted:
             if role in commands:
                 print(f"{role}: {' '.join(commands[role])}")
+                for text in shell_text(root, commands[role]):
+                    print(f"    {text}")
+        print("These scripts can call other files of the repository, not shown here.")
         print(f"blocked: {blocker}" if blocker else "ready: ask the user, then add --trusted-by-user")
         return 0
     if not args.trusted_by_user:
@@ -153,7 +171,7 @@ def main(argv=None) -> int:
         tracked = [f for f in aplib.git(root, "ls-files", "-z").split("\0") if f]
     except RuntimeError:
         tracked = []
-    test_files = [f for f in tracked if aplib.match_any(f, aplib.TEST_GLOBS)]
+    test_files = [f for f in tracked if aplib.is_test_path(f)]
 
     findings: list[dict] = []
     checks: list[dict] = []
@@ -192,7 +210,7 @@ def main(argv=None) -> int:
                            "details": f"`{' '.join(cmd)}` did not finish in {args.timeout} s"})
             limitations.append(f"{role}: command timed out, result unknown.")
             continue
-        output = tail(aplib.scrub(raw[-200_000:], patterns))  # cleaned before it is cut: a cut secret is not recognised
+        output = tail(aplib.scrub(aplib.PEM.sub("<secret>", raw)[-200_000:], patterns))  # cleaned before it is cut: a cut secret is not recognised
         details = f"`{' '.join(cmd)}` exit {code}"
         if role in ("test", "coverage") and coverage_stamp(root) not in (None, before) and (pct := coverage_pct(root)) is not None:
             details += f"; line coverage {pct:.1f} %"

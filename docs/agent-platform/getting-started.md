@@ -177,7 +177,16 @@ Comment lire le rapport :
 - Un domaine dont le relecteur principal a lu moins de la moitié des fichiers n'a
   pas de note ; sans assez de domaines évalués, il n'y a pas de note globale.
 - Lint, types, tests et build ne sont lancés qu'après votre accord : ils exécutent
-  le code du dépôt audité.
+  le code du dépôt audité. La commande vous montre le contenu exact des scripts.
+- Les fichiers de données (CSV, exports, `seed.sql`, gros JSON) et les `.env` ne sont
+  pas transmis aux relecteurs. La commande les nomme ; les fichiers de données ne sont
+  lus que si vous l'acceptez, les `.env` jamais (seul le scan de secrets les lit).
+- SQLFluff, TFLint et Checkov ne sont pas lancés pendant un audit : ils chargent la
+  configuration du dépôt, qui peut désigner du code à exécuter.
+- Seul le `package-lock.json` de la racine est contrôlé pour les vulnérabilités
+  connues ; d'autres dépendances (Python, Go, sous-dossiers…) rendent l'audit PARTIEL.
+- Si un relecteur spécialisé atteint son nombre maximal de lots (`max_lots` dans
+  `audit-policy.yaml`), son domaine est « partiel » et l'audit aussi.
 - La note sert à suivre l'évolution d'une même application, pas à comparer deux
   applications.
 
@@ -195,11 +204,11 @@ lecture seule (ou ses outils d'écriture désactivés) et limité au projet conf
 Gardez les demandes d'autorisation de votre outil actives pendant la collecte.
 
 Les journaux et les textes des requêtes lentes ne sont collectés que si vous l'acceptez. Ils sont nettoyés (e-mails,
-téléphones, adresses IP, jetons) au moment du contrôle : ils passent donc avant
+téléphones, adresses IP, numéros de sécurité sociale et de carte, paramètres d'URL, jetons) au moment du contrôle : ils passent donc avant
 cela par le modèle, et un nom ou un texte libre n'est pas reconnu. **N'utilisez pas `live` sur une
 application contenant des données de santé ou autres données sensibles sans avoir
 vérifié que vous y êtes autorisé**, et sans l'avis de la personne chargée de la
-protection des données.
+protection des données. À la fin, la commande propose de supprimer ces preuves.
 
 ## 6. Intégration CI/CD
 

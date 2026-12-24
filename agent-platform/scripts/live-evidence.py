@@ -201,7 +201,9 @@ def probe_findings(res: dict, policy: dict) -> list[dict]:
     out = []
     if "error" in res:
         return out
-    headers = res.get("headers", {})
+    headers, cookies = res.get("headers", {}), res.get("cookies", [])
+    if not isinstance(headers, dict) or not isinstance(cookies, list) or not all(isinstance(c, str) for c in cookies):
+        raise ValueError("headers must be an object and cookies a list of strings")
     https = str(res.get("final_url", "")).startswith("https://")
 
     def add(severity, title, evidence, impact, recommendation, ftype="CONFIRMED", cwe=None):
@@ -225,11 +227,11 @@ def probe_findings(res: dict, policy: dict) -> list[dict]:
         if rule["header"] not in headers:
             add(rule["severity"], rule["title"], f"en-tête `{rule['header']}` absent de la réponse de {res.get('final_url')}",
                 "Protection du navigateur non activée.", rule["recommendation"], cwe="CWE-693")
-    if "x-frame-options" not in headers and "frame-ancestors" not in headers.get("content-security-policy", ""):
+    if "x-frame-options" not in headers and "frame-ancestors" not in str(headers.get("content-security-policy", "")):
         add("LOW", "Aucune protection contre l'inclusion dans une page tierce (clickjacking)",
             "ni X-Frame-Options ni CSP frame-ancestors", "La page peut être affichée dans un cadre par un site malveillant.",
             "Envoyer Content-Security-Policy: frame-ancestors 'self' (ou X-Frame-Options: DENY).", cwe="CWE-1021")
-    for cookie in res.get("cookies", []):
+    for cookie in cookies:
         name = cookie.split("=", 1)[0]
         attrs = cookie.lower()
         missing = [a for a, token in (("Secure", "; secure"), ("HttpOnly", "; httponly"), ("SameSite", "; samesite="))
@@ -361,7 +363,27 @@ def confirmed_target(live_dir: Path, live: dict, max_bytes: int) -> dict | None:
     }
 
 
+def purge(audit_dir: Path) -> int:
+    """Delete the evidence folder (not the reports). Number of files removed."""
+    live_dir = audit_dir / "live"
+    aplib.check_output_path(live_dir)
+    if live_dir.is_symlink() or not live_dir.is_dir():
+        return 0
+    n = sum(1 for p in live_dir.rglob("*") if not p.is_dir())
+    shutil.rmtree(live_dir)
+    return n
+
+
 def validate(audit_dir: Path, policy: dict, security_policy: dict, commit: str | None) -> dict:
+    """Report on the evidence. Whatever happens, no raw evidence stays: on an unexpected error all of it is deleted."""
+    try:
+        return _validate(audit_dir, policy, security_policy, commit)
+    except BaseException:
+        purge(audit_dir)
+        raise
+
+
+def _validate(audit_dir: Path, policy: dict, security_policy: dict, commit: str | None) -> dict:
     live_dir = audit_dir / "live"
     live = policy["live"]
     findings: list[dict] = []
@@ -397,7 +419,7 @@ def validate(audit_dir: Path, policy: dict, security_policy: dict, commit: str |
         keep["skipped.json"] = skipped
 
     failed: list[str] = []
-    for op in operations(policy, sources):
+    def check_operation(op: dict) -> None:
         path = live_dir / f"{op['id']}.json"
         check = {"name": f"live-{op['id']}", "tool": op["source"], "mandatory": False}
 
@@ -415,14 +437,14 @@ def validate(audit_dir: Path, policy: dict, security_policy: dict, commit: str |
             reason = refused or skipped.get(op["id"]) or "not collected"
             checks.append({**check, "status": "SKIPPED", "details": reason})
             limitations.append(f"{op['id']} : non collecté ({reason}).")
-            continue
+            return
         data, error = _read_json(path, max_bytes)
         if error is None and (not isinstance(data, dict) or data.get("id") != op["id"]):
             error = 'expected an object with "id" equal to the operation id'
         error = error or _age_error(data.get("collected_at"), float(live.get("max_age_hours", 24)))
         if error:
             fail(error)
-            continue
+            return
         if op["kind"] == "sql" and isinstance(data.get("rows"), list):
             for row in data["rows"]:
                 if isinstance(row, dict) and isinstance(row.get("query"), str):
@@ -438,11 +460,11 @@ def validate(audit_dir: Path, policy: dict, security_policy: dict, commit: str |
             rows = data.get("rows")
             if not isinstance(rows, list):
                 fail('a SQL result must be saved as "rows": [ {...}, ... ]')
-                continue
+                return
             new, matching, error = row_findings(op, rows, limit)
             if error:
                 fail(error)
-                continue
+                return
             details = f"{len(rows)} row(s), {matching} finding(s)"
             for lim in op["limits"]:
                 if any(all(_bool(r.get(k)) == v for k, v in lim["when"].items()) for r in rows):
@@ -455,17 +477,26 @@ def validate(audit_dir: Path, policy: dict, security_policy: dict, commit: str |
             status = res.get("status")
             if "error" in res or not isinstance(status, int):
                 fail(str(res.get("error", "no response")))
-                continue
+                return
             if not 200 <= status < 300:
                 fail(f"HTTP {status}: the page itself was not observed")
-                continue
+                return
             new = probe_findings(res, policy)
             details = f"HTTP {status}, {len(new)} finding(s)"
         else:
             new, details = [], "collected (interpreted by production-reviewer)"
         keep[path.name] = data
         checks.append({**check, "status": "PASSED", "details": details})
-        findings += new
+        findings.extend(new)
+
+    for op in operations(policy, sources):
+        try:
+            check_operation(op)
+        except (AttributeError, KeyError, TypeError, ValueError, RecursionError) as exc:  # malformed evidence
+            checks.append({"name": f"live-{op['id']}", "tool": op["source"], "mandatory": False, "status": "ERROR",
+                           "details": f"malformed evidence ({type(exc).__name__})"})
+            limitations.append(f"{op['id']} : preuve mal formée, supprimée.")
+            failed.append(op["id"])
 
     removed = []
     for path in sorted(live_dir.iterdir()) if live_dir.is_dir() else []:
@@ -517,6 +548,7 @@ def main(argv=None) -> int:
     ap.add_argument("--allow-private", action="store_true",
                     help="with --probe: accept a local or private address (only if the user asked for it)")
     ap.add_argument("--validate", action="store_true", help="check and clean the evidence, write the report")
+    ap.add_argument("--purge", action="store_true", help="delete the evidence of this audit (live/), keep the reports")
     ap.add_argument("--dir", type=Path, default=Path(".agent-reports/audit"), help="audit directory")
     ap.add_argument("--commit", help="audited commit (default: HEAD of the current repository)")
     ap.add_argument("--out", type=Path, help="with --validate: write the report here instead of stdout")
@@ -550,6 +582,12 @@ def main(argv=None) -> int:
         out = args.dir / "live" / "http-probe.json"
         aplib.write_output(out, aplib.dump_json(ev))
         print(f"saved {out}" + (f" (error: {ev['result']['error']})" if "error" in ev["result"] else ""))
+        return 0
+    if args.purge:
+        if ".agent-reports" not in args.dir.resolve().parts:
+            print("purge refused: --dir is not inside .agent-reports", file=sys.stderr)
+            return 3
+        print(f"{purge(args.dir)} evidence file(s) deleted")
         return 0
     if args.validate:
         commit = args.commit or aplib.head_sha(Path.cwd())

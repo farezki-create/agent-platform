@@ -64,8 +64,7 @@ Revue de sécurité d'un diff ou d'une PR (OWASP Top 10, API Top 10, authz, secr
 
 ## Outils autorisés
 
-- Scanner intégré `secret-scan` (toujours).
-- Si installés : Gitleaks, Semgrep (`--config auto`), Trivy (`fs`), CodeQL via GitHub code scanning.
+- Résultats de `secret-scan`, et de Gitleaks, Semgrep et Trivy s'ils sont installés, dans `static-analysis.json` (lancés par l'agent principal, jamais par le relecteur) ; CodeQL via GitHub code scanning.
 - Lecture : Read, Grep, Glob, `git diff/log/show`.
 
 ## Contraintes

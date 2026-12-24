@@ -96,7 +96,7 @@ Emplacement : .claude/skills/<skill>/SKILL.md (miroir généré de .agents/skill
 ## Permissions (moindre privilège)
 
 Profil `orchestrator` : lecture seule, aucun accès réseau, délégation autorisée.
-Commandes shell autorisées (rien d'autre) : `git diff*`, `git log*`, `git show*`, `git status*`, `git rev-parse*`, `git merge-base*`, `git ls-files*`, `git blame*`, `git grep*`, `git branch --show-current`, `ls*`, `cat *`, et les outils d'analyse listés dans `agent-platform/policies/permissions-policy.yaml`.
+Commandes shell autorisées (rien d'autre) : `git diff*`, `git log*`, `git show*`, `git status*`, `git rev-parse*`, `git merge-base*`, `git ls-files*`, `git blame*`, `git grep*`, `git branch --show-current`, `ls*`, `cat *`, et les autres commandes de lecture listées dans `agent-platform/policies/permissions-policy.yaml`.
 
 Interdictions absolues :
 - Modify business code or any file of the analysed repository.

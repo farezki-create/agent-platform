@@ -62,6 +62,7 @@ lots:
 # `files` selects the files handed to a reviewer:
 #   kinds             restricts to these file kinds (code, test, config,
 #                     database, infra, prompt, docs, other); alone = every such file;
+#   always_kinds      kinds selected whatever the other criteria;
 #   extensions / paths / content_patterns / imports   as in review-policy.yaml.
 # `from_review_policy: true` reuses the routing rule of review-policy.yaml.
 # `signal` decides whether a conditional reviewer is required (defaults to
@@ -73,7 +74,7 @@ routing:
     code-reviewer:
       files: {kinds: [code, test, config, prompt, other]}
     security-reviewer:
-      files: {kinds: [code, config, database, infra, prompt, other]}
+      files: {kinds: [code, test, config, database, infra, prompt, other]}
     reliability-reviewer:
       max_lots: 3
       files:
@@ -160,6 +161,7 @@ routing:
     ai-llm-reviewer:
       from_review_policy: true
       kinds: [code, config, database, prompt]
+      always_kinds: [prompt]  # every such file, whatever its path
     frontend-ux-reviewer:
       max_lots: 4
       signal:
@@ -405,7 +407,7 @@ live:
             effort: S
         - id: sql-rls-open-insert
           what: "Politiques RLS permissives qui laissent les rôles de l'API insérer n'importe quelle ligne."
-          sql: "select schemaname, tablename, policyname, cmd, roles from pg_policies where schemaname = 'public' and permissive = 'PERMISSIVE' and roles && array['public', 'anon', 'authenticated']::name[] and cmd in ('ALL', 'INSERT') and with_check = 'true' and (cmd = 'INSERT' or qual <> 'true') order by 1, 2, 3"
+          sql: "select schemaname, tablename, policyname, cmd, roles from pg_policies where schemaname = 'public' and permissive = 'PERMISSIVE' and roles && array['public', 'anon', 'authenticated']::name[] and cmd in ('ALL', 'INSERT') and with_check = 'true' and (cmd = 'INSERT' or qual is null or qual <> 'true') order by 1, 2, 3"
           finding:
             severity: MEDIUM
             category: security
@@ -425,6 +427,18 @@ live:
             title: "Politique RLS « {policyname} » : toutes les lignes de {schemaname}.{tablename} sont lisibles"
             impact: "La politique n'applique aucun filtre : si le rôle a le droit de lire la table, toutes ses lignes sont accessibles avec la clé publique ou un simple compte."
             recommendation: "Vérifier que la table ne contient que des données publiques, sinon filtrer par propriétaire ou organisation."
+            cwe: CWE-863
+            effort: S
+        - id: sql-rls-open-reassign
+          what: "Politiques RLS de modification qui filtrent les lignes visées mais pas leur nouvelle valeur."
+          sql: "select schemaname, tablename, policyname, cmd, roles from pg_policies where schemaname = 'public' and permissive = 'PERMISSIVE' and roles && array['public', 'anon', 'authenticated']::name[] and cmd = 'UPDATE' and with_check = 'true' and qual <> 'true' order by 1, 2, 3"
+          finding:
+            severity: MEDIUM
+            category: security
+            finding_type: POTENTIAL
+            title: "Politique RLS « {policyname} » : une ligne de {schemaname}.{tablename} peut être attribuée à quelqu'un d'autre"
+            impact: "WITH CHECK (true) accepte toute nouvelle valeur : un utilisateur peut changer le propriétaire ou l'organisation d'une ligne qu'il a le droit de modifier."
+            recommendation: "Reprendre dans WITH CHECK la condition de USING, ou retirer WITH CHECK (PostgreSQL applique alors USING)."
             cwe: CWE-863
             effort: S
         - id: sql-tables-without-primary-key

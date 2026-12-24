@@ -34,10 +34,10 @@ de déploiement — tels que détectés par `detect-impact.py`, ou
 ## Méthode
 1. Liste les fichiers IaC du diff.
 2. Applique les skills `terraform-iac-review` et `infra-security`.
-3. Outils, s'ils sont installés (lecture seule) : `terraform fmt -check`,
-   `terraform validate` (sans backend distant : `terraform init -backend=false`
-   n'est permis que dans un répertoire temporaire, sinon `SKIPPED`), `tflint`,
-   `checkov -d <dir>`, `trivy config <dir>`, `conftest test`.
+3. Outils : ne les lance pas toi-même (ils chargent la configuration du dépôt
+   analysé, qui peut désigner du code à exécuter). Lis les résultats de TFLint,
+   Checkov et Trivy dans `static-analysis.json` ; un outil qui n'y figure pas est
+   `SKIPPED`.
 4. Un plan Terraform n'est analysé que s'il est fourni (fichier JSON) ; ne le
    génère pas contre un backend réel.
 5. Signale explicitement toute ressource susceptible d'être détruite ou
@@ -55,7 +55,7 @@ Emplacement : skills du plugin `agent-platform` (`agent-platform:<skill>`), pré
 ## Permissions (moindre privilège)
 
 Profil `reviewer` : lecture seule, aucun accès réseau, pas de délégation.
-Commandes shell autorisées (rien d'autre) : `git diff*`, `git log*`, `git show*`, `git status*`, `git rev-parse*`, `git merge-base*`, `git ls-files*`, `git blame*`, `git grep*`, `git branch --show-current`, `ls*`, `cat *`, et les outils d'analyse listés dans `agent-platform/policies/permissions-policy.yaml`.
+Commandes shell autorisées (rien d'autre) : `git diff*`, `git log*`, `git show*`, `git status*`, `git rev-parse*`, `git merge-base*`, `git ls-files*`, `git blame*`, `git grep*`, `git branch --show-current`, `ls*`, `cat *`, et les autres commandes de lecture listées dans `agent-platform/policies/permissions-policy.yaml`.
 
 Interdictions absolues :
 - Modify business code or any file of the analysed repository.

@@ -54,6 +54,14 @@ DB_GLOBS = ["**/migrations/**", "**/migration/**", "**/schema.prisma", "supabase
 # Instructions for a model stored in text files: read as source, not as documentation.
 PROMPT_EXT = {".prompt", ".jinja2", ".j2"}
 PROMPT_GLOBS = ["**/prompts/**", "**/prompt/**", "**/*prompt*"]
+# Instructions for coding agents: a way to inject orders, so they are read too.
+AGENT_FILES = ["**/AGENTS.md", "**/CLAUDE.md", "**/GEMINI.md", "**/SKILL.md", ".claude/**", ".cursor/**", ".codex/**",
+               ".agents/**", ".opencode/**", ".github/agents/**", ".github/copilot-instructions.md", "**/.cursorrules"]
+TEXT_EXT = {".md", ".mdx", ".mdc", ".txt"}
+# Data that may be real (people, customers): never given to a model without the user's agreement.
+DATA_EXT = {".csv", ".tsv", ".jsonl", ".ndjson", ".dump", ".ldif", ".har"}
+RX_DATA_PATH = re.compile(r"(?i)(^|/)(data|datasets?|seeds?|dumps?|exports?|backups?)/|(^|[/._-])(seeds?|dump|export|backup)([._-][^/]*)?$")
+DATA_MIN_BYTES = 200_000  # a JSON or XML file this large is data, wherever it is
 DOC_GLOBS = ["docs/**", "**/docs/**", "LICENSE*", "CHANGELOG*", "**/CHANGELOG*"]
 
 SERVICES = {
@@ -90,6 +98,7 @@ RX_ENV = [re.compile(r"\bprocess\.env\.([A-Z][A-Z0-9_]{2,})"),
           re.compile(r"""\bos\.(?:environ(?:\.get)?|getenv)\s*[\[(]\s*["']([A-Z][A-Z0-9_]{2,})["']""")]
 RX_IMPORT = re.compile(r"""(?:\bfrom\s+|\brequire\(\s*|\bimport\s*\(?\s*)['"]([^'"\s]{1,300})['"]""")
 RX_PY_IMPORT = re.compile(r"^\s*(?:from|import)\s+([A-Za-z_]\w*)", re.M)
+RX_TEXT_NAME = re.compile(r"""["'`/]([\w. -]{1,120}\.(?:md|mdx|mdc|txt))["'`]""")
 MANIFESTS = re.compile(r"(^|/)(package\.json|pyproject\.toml|requirements[\w.-]*\.txt)$")
 
 
@@ -115,14 +124,32 @@ def imports_of(text: str) -> set[str]:
 # --------------------------------------------------------------------------- #
 # Files
 # --------------------------------------------------------------------------- #
-def classify(path: str) -> str:
-    """Kind of a tracked file: one of KINDS, or 'asset'."""
+def deployed(path: str) -> bool:
+    """Route, endpoint or function served by its place in the tree, even in a folder named test/."""
+    name = path.rsplit("/", 1)[-1]
+    if re.search(r"\.(test|spec|stories)\.|_test\.", name):
+        return False
+    return (_file_api(path) is not None or _file_route(path) is not None
+            or bool(re.match(r"supabase/functions/[^/_][^/]*/", path)))
+
+
+def is_data(path: str, size: int = 0) -> bool:
+    ext = Path(path).suffix.lower()
+    if ext in DATA_EXT:
+        return True
+    if ext not in (".json", ".sql", ".xml") or aplib.match_any(path, ["**/migrations/**", "**/migration/**"]):
+        return False
+    return bool(RX_DATA_PATH.search(path)) or (ext != ".sql" and size > DATA_MIN_BYTES)
+
+
+def classify(path: str, ai_globs: list[str] | None = None) -> str:
+    """Kind of a tracked file: one of KINDS, or 'asset'. ai_globs: paths of the review policy that mean "AI"."""
     p = Path(path)
     ext = p.suffix.lower()
     name = p.name.lower()
     if ext in ASSET_EXT:
         return "asset"
-    if aplib.match_any(path, aplib.TEST_GLOBS + ["**/*.stories.*"]):
+    if (aplib.is_test_path(path) or aplib.match_any(path, ["**/*.stories.*"])) and not deployed(path):
         return "test"
     if ext in DB_EXT or aplib.match_any(path, DB_GLOBS):
         return "database"
@@ -131,6 +158,10 @@ def classify(path: str) -> str:
     if name.startswith("requirements") and ext == ".txt":
         return "config"
     if ext not in CODE_EXT | CONFIG_EXT and (ext in PROMPT_EXT or aplib.match_any(path, PROMPT_GLOBS)):
+        return "prompt"
+    if aplib.match_any(path, AGENT_FILES):
+        return "other"
+    if ext in TEXT_EXT and not aplib.match_any(path, DOC_GLOBS) and aplib.match_any(path, ["**/agents/**", *(ai_globs or [])]):
         return "prompt"
     if ext in DOC_EXT:
         return "docs"
@@ -158,9 +189,10 @@ def read_text(path: Path) -> str | None:
         return data.decode("latin-1", errors="replace")
 
 
-def list_files(root: Path) -> list[str]:
-    out = aplib.git(root, "ls-files", "-z")
-    return sorted(p for p in out.split("\0") if p)
+def list_files(root: Path) -> dict[str, str]:
+    """Tracked path -> git mode (160000 = submodule)."""
+    entries = (e.split("\t", 1) for e in aplib.git(root, "ls-files", "-s", "-z").split("\0") if e)
+    return {path: meta.split(" ", 1)[0] for meta, path in sorted(entries, key=lambda e: e[1])}
 
 
 _COMMENT = re.compile(r"^\s*(//|#|/\*|\*|<!--|--|;|\"\"\"|''\'|\{/\*)")
@@ -173,30 +205,40 @@ def is_generated(text: str, markers: list[str]) -> bool:
     return any(_COMMENT.match(ln) and any(m in ln for m in markers) for ln in head)
 
 
-def scan(root: Path, policy: dict) -> tuple[list[dict], list[dict]]:
+def scan(root: Path, policy: dict, ai_globs: list[str] | None = None,
+         include_data: bool = False) -> tuple[list[dict], list[dict]]:
     """(auditable files with their text, excluded files with the reason).
 
     An excluded file that is source code, configuration, SQL or
     infrastructure carries `unread_source`: nobody reads it, so the audit
     says so and is PARTIAL (a folder named build/ or a marker must not be a
-    way to hide code).
+    way to hide code). `withheld` marks what is not given to a model without
+    the user's agreement: data files (include_data) and .env files (never).
     """
     exc = policy["exclude"]
     max_bytes = int(exc.get("max_file_bytes", 400_000))
     markers = exc.get("generated_markers", [])
     files, excluded = [], []
+    docs: list[dict] = []
 
-    def exclude(rel: str, reason: str, source: bool = False) -> None:
-        excluded.append({"path": rel, "reason": reason, **({"unread_source": True} if source else {})})
+    def exclude(rel: str, reason: str, source: bool = False, withheld: bool = False) -> None:
+        excluded.append({"path": rel, "reason": reason, **({"unread_source": True} if source else {}),
+                         **({"withheld": True} if withheld else {})})
 
-    for rel in list_files(root):
+    for rel, mode in list_files(root).items():
         path = root / rel
-        if path.is_symlink() or not path.is_file():
-            excluded.append({"path": rel, "reason": "not a regular file (symlink, submodule or deleted)"})
-            continue
         pat = aplib.match_any(rel, exc.get("paths", []))
-        kind = classify(rel)
+        kind = classify(rel, ai_globs)
         source = kind in _SOURCE_KINDS and not aplib.match_any(rel, exc.get("derived_paths", []))
+        if mode == "160000":
+            exclude(rel, "git submodule: its code is in another repository", not pat)
+            continue
+        if path.is_symlink():
+            exclude(rel, "symbolic link (its target is read if it is tracked)")
+            continue
+        if not path.is_file():
+            exclude(rel, "deleted from the working tree", source and not pat)
+            continue
         if pat:
             exclude(rel, f"generated or vendored ({pat})", source)
             continue
@@ -204,6 +246,13 @@ def scan(root: Path, policy: dict) -> tuple[list[dict], list[dict]]:
             excluded.append({"path": rel, "reason": "asset (image, font, media or binary)"})
             continue
         size = path.stat().st_size
+        if aplib.is_env_file(rel):
+            exclude(rel, "environment file: only the secret scan reads it", withheld=True)
+            continue
+        if not include_data and (Path(rel).suffix.lower() in DATA_EXT or (kind != "test" and is_data(rel, size))):
+            exclude(rel, "data file, not given to a model without the user's agreement",
+                    source and Path(rel).suffix.lower() not in DATA_EXT, withheld=True)
+            continue
         if size > max_bytes:
             exclude(rel, f"too large to be read in full ({size} bytes > {max_bytes})", source)
             continue
@@ -214,11 +263,16 @@ def scan(root: Path, policy: dict) -> tuple[list[dict], list[dict]]:
         if is_generated(text, markers):
             exclude(rel, "generated file (marker in its first lines)", source)
             continue
-        if kind == "docs":
-            excluded.append({"path": rel, "reason": "documentation (inventoried, not reviewed as code)"})
-            continue
-        files.append({"path": rel, "kind": kind, "bytes": size, "lines": text.count("\n") + 1, "text": text})
-    return files, excluded
+        entry = {"path": rel, "kind": kind, "bytes": size, "lines": text.count("\n") + 1, "text": text}
+        (docs if kind == "docs" else files).append(entry)
+    # a text file named by the code is loaded by it (instructions for a model, template)
+    named = {m.group(1) for f in files if f["kind"] == "code" for m in RX_TEXT_NAME.finditer(f["text"])}
+    for d in docs:
+        if d["path"].rsplit("/", 1)[-1] in named:
+            files.append({**d, "kind": "other"})
+        else:
+            exclude(d["path"], "documentation (inventoried, not reviewed as code)")
+    return sorted(files, key=lambda f: f["path"]), sorted(excluded, key=lambda e: e["path"])
 
 
 # --------------------------------------------------------------------------- #
@@ -233,13 +287,14 @@ class Rule:
         self.paths = list(rule.get("paths", [])) + list(rule.get("uncertain_paths", []))
         self.content = [re.compile(p, re.MULTILINE) for p in rule.get("content_patterns", [])]
         self.imports = set(rule.get("imports", []))
+        self.always_kinds = set(rule.get("always_kinds", []))
         self.selective = bool(self.exts or self.paths or self.content or self.imports)
 
     def hits(self, f: dict) -> int:
         """Number of signals matched by a file (0 = not selected)."""
         if self.kinds and f["kind"] not in self.kinds:
             return 0
-        if not self.selective:
+        if not self.selective or f["kind"] in self.always_kinds:
             return 1
         n = 0
         path = f["path"]
@@ -323,7 +378,7 @@ def route(files: list[dict], policy: dict, review_policy: dict, known_agents: se
             base = review_policy["routing"].get("conditional", {}).get(agent)
             if base is None:
                 raise UnknownAgent(f"{agent} (no routing rule in the review policy)")
-            files_rule = Rule(base, cfg.get("kinds"))
+            files_rule = Rule({**base, "always_kinds": cfg.get("always_kinds", [])}, cfg.get("kinds"))
             signal_rule = files_rule
         else:
             files_rule = Rule(cfg.get("files", {}))
@@ -518,12 +573,13 @@ def inventory(files: list[dict], excluded: list[dict], deps: set[str]) -> dict:
 
 
 # --------------------------------------------------------------------------- #
-def build(root: Path, live: bool = False, commit: str | None = None) -> dict:
+def build(root: Path, live: bool = False, commit: str | None = None, include_data: bool = False) -> dict:
     paths = aplib.audit_paths(root)
     policy = aplib.load_yaml(paths["audit_policy"])
     review_policy = aplib.load_review_policy(paths)
     known = {a["id"] for a in aplib.agents_for(aplib.load_yaml(paths["agents_registry"]), "audit")}
-    files, excluded = scan(root, policy)
+    ai = review_policy["routing"].get("conditional", {}).get("ai-llm-reviewer", {})
+    files, excluded = scan(root, policy, ai.get("paths", []) + ai.get("uncertain_paths", []), include_data)
     deps = dependency_names(files)
     for f in files:  # a dependency declared in a manifest counts as an import by that manifest
         f["imports"] = deps if MANIFESTS.search(f["path"]) else imports_of(f["text"])
@@ -545,6 +601,7 @@ def build(root: Path, live: bool = False, commit: str | None = None) -> dict:
         "policy_version": int(policy.get("version", 1)),
         "commit_sha": commit or aplib.head_sha(root),
         "live": bool(live),
+        "data_included": bool(include_data),
         "summary": {
             "files_tracked": len(files) + len(excluded),
             "files_to_read": len(in_lots),
@@ -605,6 +662,14 @@ def to_markdown(m: dict) -> str:
         lots = [lot for lot in m["lots"] if lot["agent"] == agent]
         out.append(f"| `{agent}` | {len(lots)} | {sum(len(lot['files']) for lot in lots)} | "
                    f"{len(m['unassigned'].get(agent, []))} |")
+    withheld = [e for e in m["excluded"] if e.get("withheld")]
+    if withheld:
+        out += ["", f"## Non transmis aux relecteurs ({len(withheld)})", "",
+                "Fichiers de données (à transmettre avec `--include-data`, seulement si l'utilisateur l'accepte) et fichiers "
+                "`.env` (jamais transmis) :", ""]
+        out += [f"- {json.dumps(e['path'], ensure_ascii=False)}" for e in withheld[:40]]
+        if len(withheld) > 40:
+            out.append(f"- … et {len(withheld) - 40} autres (`excluded`, champ `withheld`)")
     return "\n".join(out) + "\n"
 
 
@@ -616,6 +681,8 @@ def main(argv=None) -> int:
     ap.add_argument("--out", type=Path, help="write JSON here instead of stdout")
     ap.add_argument("--new-audit", action="store_true",
                     help="with --out: first remove the reports, evidence and lots of the previous audit (its history stays)")
+    ap.add_argument("--include-data", action="store_true",
+                    help="the USER accepted, in the conversation, that the data files of the repository are read by the model")
     ap.add_argument("--markdown", action="store_true", help="print a summary instead of the JSON")
     args = ap.parse_args(argv)
     root = (args.root or Path.cwd()).resolve()
@@ -629,7 +696,7 @@ def main(argv=None) -> int:
             ap.error("--new-audit needs --out")
         reset(args.out.parent, root)
     try:
-        result = build(root, live=args.live, commit=args.commit)
+        result = build(root, live=args.live, commit=args.commit, include_data=args.include_data)
     except UnknownAgent as exc:
         print(f"map-app: the audit policy names an unknown reviewer: {exc}", file=sys.stderr)
         return 3

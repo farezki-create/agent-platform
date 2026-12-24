@@ -150,8 +150,8 @@ flowchart LR
 
 | Étape | Garantie |
 |---|---|
-| Cartographie | chaque fichier suivi est attribué à un lot ou exclu avec une raison ; un fichier de code ou de configuration exclu est nommé et rend l'audit PARTIEL |
-| Dépendances | `npm audit` tourne dans un dossier vide, sans la configuration du dépôt ni les clés de la session |
+| Cartographie | chaque fichier suivi est attribué à un lot ou exclu avec une raison ; un fichier de code ou de configuration exclu est nommé et rend l'audit PARTIEL ; données et `.env` retenus, nommés dans le rapport |
+| Dépendances | `npm audit` tourne dans un dossier vide, sans la configuration du dépôt ni les clés de la session ; les autres manifestes sont nommés et rendent l'audit PARTIEL |
 | Règles | relecteurs, politiques et motifs de secrets viennent de la plateforme, jamais du dépôt audité ; ses exceptions ne s'appliquent qu'à la demande de l'utilisateur |
 | Rapports | l'agent et le lot attendus sont donnés par l'agent principal, pas par la réponse ; même schéma strict que les revues ; mauvais commit ou format invalide = lot non lu |
 | Notes | calculées par le script (`audit-policy.yaml#scoring`), jamais par un LLM ; un CRITICAL plafonne la note |

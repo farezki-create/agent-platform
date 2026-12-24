@@ -150,8 +150,14 @@ ENV_SECRET = re.compile(r"(TOKEN|SECRET|PASSW|API_?KEY|CREDENTIAL|_AUTH)", re.I)
 
 
 def reduced_env(extra: Iterable[str] = ()) -> dict[str, str]:
-    """Environment without the keys and tokens of the session, for tools that read an audited repository."""
-    env = {k: v for k, v in os.environ.items() if k in extra or (ENV_KEPT.match(k) and not ENV_SECRET.search(k))}
+    """Environment without the keys and tokens of the session, for tools that read an audited repository.
+
+    A proxy address that holds a user name or a password is left out too,
+    unless its variable is named in `extra`.
+    """
+    env = {k: v for k, v in os.environ.items()
+           if k in extra or (ENV_KEPT.match(k) and not ENV_SECRET.search(k)
+                             and not (k.lower().endswith("_proxy") and "@" in v))}
     return {**env, "CI": "1", "FORCE_COLOR": "0", "NO_COLOR": "1"}
 
 
@@ -568,6 +574,8 @@ def readonly_sql_errors(sql: str, live_policy: dict) -> list[str]:
     text = re.sub(r"'(?:[^']|'')*'", " 0 ", text)  # string literals are data
     if "'" in text:
         errors.append("unbalanced quote")
+    if not text.isascii():  # PostgreSQL accepts them in names, the tokens below do not
+        errors.append("only ASCII characters are allowed outside string literals")
     tokens = [m.group(0).lower() for m in _SQL_TOKEN.finditer(text)]
     if not tokens or tokens[0] != "select":
         errors.append("must start with SELECT")
@@ -607,7 +615,18 @@ def readonly_sql_errors(sql: str, live_policy: dict) -> list[str]:
 # Files that contain tests (shared by the application map and the project checks).
 TEST_GLOBS = ["**/*.test.*", "**/*.spec.*", "**/__tests__/**", "tests/**", "**/tests/**", "test/**",
               "**/test/**", "spec/**", "**/*_spec.rb", "e2e/**", "**/e2e/**", "**/cypress/**",
-              "**/test_*.py", "**/*_test.py", "**/*_test.go", "**/*Test.java", "**/*Tests.cs"]
+              "**/test_*.py", "**/*_test.py", "**/*_test.go"]
+_TEST_CLASS = re.compile(r"(^|/|[a-z0-9_])Tests?\.(java|kt|cs|scala|php)$")  # case matters: Latest.java is not a test
+
+
+def is_env_file(path: str) -> bool:
+    """A .env file that may hold real values (not .env.example and the like)."""
+    name = path.rsplit("/", 1)[-1].lower()
+    return bool(re.match(r"\.env(\.|$)|.+\.env$", name)) and not re.search(r"example|sample|template|dist|defaults", name)
+
+
+def is_test_path(path: str) -> bool:
+    return bool(match_any(path, TEST_GLOBS) or _TEST_CLASS.search(path))
 
 
 # --------------------------------------------------------------------------- #
@@ -615,6 +634,26 @@ TEST_GLOBS = ["**/*.test.*", "**/*.spec.*", "**/__tests__/**", "tests/**", "**/t
 # --------------------------------------------------------------------------- #
 # Best effort: known formats only. A name or a free text about a person is not
 # recognised, which is why logs must be avoided when they may hold such data.
+# Whole block, also with escaped line ends, up to its end or the end of the text.
+PEM = re.compile(r"-----BEGIN [A-Z0-9 ]{0,40}PRIVATE KEY(?: BLOCK)?-----[\s\S]*?"
+                 r"(?:-----END [A-Z0-9 ]{0,40}PRIVATE KEY(?: BLOCK)?-----|\Z)")
+
+
+def _nir(m: re.Match[str]) -> str:
+    """French social security number: valid key, or the usual grouping when the key is missing."""
+    raw = re.sub(r"[ .-]", "", m.group(0)).upper()
+    number = raw[:13].replace("2A", "19", 1) if raw[5:7] == "2A" else raw[:13].replace("2B", "18", 1) if raw[5:7] == "2B" else raw[:13]
+    if len(raw) == 15:
+        return "<nir>" if number.isdigit() and 97 - int(number) % 97 == int(raw[13:]) else m.group(0)
+    return "<nir>" if len(re.findall(r"[ .-]", m.group(0))) >= 4 else m.group(0)
+
+
+def _card(m: re.Match[str]) -> str:
+    digits = [int(c) for c in m.group(0) if c.isdigit()][::-1]
+    total = sum(d if i % 2 == 0 else (d * 2 - 9 if d > 4 else d * 2) for i, d in enumerate(digits))
+    return "<card>" if total % 10 == 0 else m.group(0)
+
+
 _SCRUBBERS = [
     ("jwt", re.compile(r"(?<![A-Za-z0-9_-])eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]+"), "<jwt>"),
     ("bearer", re.compile(r"(?i)\bbearer\s+[A-Za-z0-9._~+/=-]{16,}"), "Bearer <token>"),
@@ -622,13 +661,17 @@ _SCRUBBERS = [
     ("assigned-secret", re.compile(
         r"(?i)((?:password|passwd|secret|token|api[_-]?key)[\w-]{0,60}[\"']?\s{0,20}[=:]\s{0,20})[\"']?(?!<)[^\s\"',;<>]{6,}[\"']?"),
      r"\1<secret>"),
+    ("url-parameter", re.compile(r"([?&][\w.\[\]-]{1,60}=)[^&\s\"'#<>]+"), r"\1<value>"),
     ("row-values", re.compile(r"(?i)(Key \([^)\n]{0,500}\)=\().{0,2000}?\)(?=\s|$|[.,;])"), r"\1<redacted>)"),
     ("row-values", re.compile(r"(?i)(Failing row contains \().*"), r"\1<redacted>)"),
     ("row-values", re.compile(r"(?i)(invalid input (?:syntax|value) for [^:\n]{1,200}: )\"[^\"]*\""), r"\1<redacted>"),
-    ("email", re.compile(r"[A-Za-z0-9._%+-]{1,64}@[A-Za-z0-9.-]{1,253}\.[A-Za-z]{2,}\b"), "<email>"),
+    ("email", re.compile(r"[A-Za-z0-9._%+-]{1,64}(?:@|%40)[A-Za-z0-9.-]{1,253}\.[A-Za-z]{2,}\b"), "<email>"),
     ("ip", re.compile(r"\b(?:(?:25[0-5]|2[0-4]\d|1?\d?\d)\.){3}(?:25[0-5]|2[0-4]\d|1?\d?\d)\b"), "<ip>"),
     ("ip", re.compile(r"(?i)(?<![\w:])(?:(?:[0-9a-f]{1,4}:){7}[0-9a-f]{1,4}"
                       r"|(?:[0-9a-f]{1,4}:){1,6}(?::[0-9a-f]{1,4}){1,6})(?![\w:])"), "<ip>"),
+    ("nir", re.compile(r"(?<![\w.+-])[1-478][ .-]?\d{2}[ .-]?(?:0[1-9]|1[0-2]|[2-9]\d)[ .-]?(?:\d{2}|2[ABab])"
+                       r"[ .-]?\d{3}[ .-]?\d{3}(?:[ .-]?\d{2})?(?![\w-])"), _nir),
+    ("card", re.compile(r"(?<![\w.+-])[2-6]\d{3}(?:[ -]?\d){9,15}(?![\w-])"), _card),
     ("phone", re.compile(r"(?<![\w.+-])(?:\+\d{1,3}(?:[ .-]?\d){8,12}|0[1-9](?:[ .-]?\d{2}){4})(?![\w.-])"), "<phone>"),
 ]
 
@@ -636,16 +679,21 @@ _SCRUBBERS = [
 _SECRET_KEY = re.compile(r"(?i)(password|passwd|secret|token|api[_-]?key|authorization|cookie)$")
 
 
-def scrub_patterns(security_policy: dict) -> list[tuple[str, re.Pattern[str], str]]:
-    return [(p["id"], re.compile(p["regex"]), "<secret>")
+def scrub_patterns(security_policy: dict) -> list[tuple]:
+    """(name, pattern, replacement: text or function). The key block goes first: its header alone is a secret pattern."""
+    return [("private-key-block", PEM, "<secret>")] + [(p["id"], re.compile(p["regex"]), "<secret>")
             for p in security_policy.get("secret_patterns", [])] + _SCRUBBERS
 
 
-def scrub(value, patterns: list[tuple[str, re.Pattern[str], str]], counts: dict[str, int] | None = None):
+def scrub(value, patterns: list[tuple], counts: dict[str, int] | None = None):
     """Copy of `value` without the secrets and personal identifiers recognised by `patterns`."""
     if isinstance(value, str):
         for name, rx, repl in patterns:
-            value, n = rx.subn(repl, value)
+            if callable(repl):
+                n = sum(1 for m in rx.finditer(value) if repl(m) != m.group(0))
+                value = rx.sub(repl, value)
+            else:
+                value, n = rx.subn(repl, value)
             if n and counts is not None:
                 counts[name] = counts.get(name, 0) + n
         return value

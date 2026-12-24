@@ -300,16 +300,20 @@ def evaluate(audit_dir: Path, app_map: dict, policy: dict, review_policy: dict, 
     for d, cfg in domains_cfg.items():
         own = [f for f in active if f["domain"] == d]
         lead_lots = [lot for lot in lots_out if lot["agent"] == cfg["lead"]]
-        given = sum(lot["files"] for lot in lead_lots)
+        # what the cap of lots left out was not read by the lead: it counts as not covered
+        beyond = len(app_map.get("unassigned", {}).get(cfg["lead"], []))
+        given = sum(lot["files"] for lot in lead_lots) + beyond
         coverage = round(100 * sum(lot["files_read"] for lot in lead_lots) / given, 1) if given else None
         if cfg["lead"] not in app_map["required_agents"]:
             status = "PARTIAL" if own else "NOT_APPLICABLE"
-        elif lead_lots and all(lot["state"] == "OK" for lot in lead_lots):
+        elif lead_lots and not beyond and all(lot["state"] == "OK" for lot in lead_lots):
             status = "ASSESSED"
         elif coverage is not None and coverage >= min_coverage:
             status = "PARTIAL"
         else:
             status = "NOT_ASSESSED"
+        if beyond:
+            reasons.append(f"domaine « {cfg['label']} » : {beyond} fichier(s) au-delà du plafond du relecteur {cfg['lead']}")
         score = penalty = None
         if status in ("ASSESSED", "PARTIAL"):
             score, penalty = score_of(own, scoring)
@@ -344,7 +348,7 @@ def evaluate(audit_dir: Path, app_map: dict, policy: dict, review_policy: dict, 
     unread_source = [e["path"] for e in app_map.get("excluded", []) if e.get("unread_source")]
     if unread_source:
         reasons.append(f"{len(unread_source)} fichier(s) de code, de configuration ou de base de données lu(s) par personne "
-                       "(trop volumineux, générés ou dans un dossier de construction)")
+                       "(trop volumineux, générés, données retenues, sous-module, dossier de construction…)")
     to_read = sorted({p for lot in app_map["lots"] for p in lot["files"]})
     read = {p for lot, src in zip(app_map["lots"], lots_out) for p in lot["files"] if p not in src["unread"]}
     coverage_all = round(100 * len(read) / len(to_read), 1) if to_read else 100.0
@@ -517,6 +521,11 @@ def to_markdown(res: dict, app_map: dict, policy: dict) -> str:
     source = [e for e in exc if e.get("unread_source")]
     out += ["", f"Fichiers exclus de la lecture : {len(exc)}, dont {len(source)} de code, de configuration, de base de "
             "données ou d'infrastructure (les autres : ressources, documentation, fichiers dérivés)."]
+    if withheld := [e for e in exc if e.get("withheld")]:
+        out += ["", "Données et fichiers `.env` non transmis aux relecteurs (`.env` : seul le scan de secrets les a lus) :", ""]
+        out += [f"- {_code(e['path'])}" for e in withheld[:60]]
+        if len(withheld) > 60:
+            out.append(f"- … et {len(withheld) - 60} autres (voir `app-map.json`)")
     if source:
         out += ["", "Code ou configuration que personne n'a lu :", ""]
         out += [f"- {_code(e['path'])} — {_txt(e['reason'])}" for e in source[:60]]

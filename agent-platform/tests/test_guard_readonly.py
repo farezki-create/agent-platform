@@ -29,6 +29,25 @@ class GuardTests(unittest.TestCase):
             with self.subTest(cmd=cmd):
                 self.assertFalse(self.ok(cmd))
 
+    def test_options_that_run_or_write_are_blocked(self):
+        for cmd in ['git grep -O"touch /tmp/x" medical', "git grep -lO'touch x' a", "git grep --open-files-in-pager=sh a",
+                    "git grep --op=sh a", "git diff --output=/tmp/x", "git log --outp /tmp/x", "git difftool --extcmd=sh HEAD",
+                    "git diff --ext-diff", "rg --pre id x", "rg x --pre=id", "rg --hostname-bin=id x", "sort -o x a", "sort -uo x a",
+                    "sort --compress-program=sh a", "sort --outp=x a", "uniq a b", "find . -fprintf x %p", "find . -okdir id",
+                    "semgrep scan --config https://evil.example/r .", "trivy repo https://evil.example/x", "sqlfluff lint a.sql",
+                    "checkov -d .", "terraform validate", "python3 agent-platform/scripts/run-static-analysis.py",
+                    "python3 agent-platform/scripts/detect-impact.py --out x", "python3 agent-platform/scripts/quality-gate.py --mark=x",
+                    "git grep $'-Otouch x' a", "git grep {-Otouch,a}", "git grep a *", "git grep \\\\'' $'-Otouch x'", "lsof"]:
+            with self.subTest(cmd=cmd):
+                self.assertFalse(self.ok(cmd))
+
+    def test_usual_reading_is_not_hindered(self):
+        for cmd in ["git log --oneline -SOPEN", "git grep -n -e TODO", "git grep -eTODO -- src", "sort -k2 -t, a", "sort -to a",
+                    "sort | uniq -c", "find . -name '*.ts'", "rg 'foo$' src", "jq '{a: .b}' x.json", "git show HEAD@{1}:a",
+                    "ls -la src/*.ts", "python3 agent-platform/scripts/detect-stack.py --markdown", "rg --pretty x"]:
+            with self.subTest(cmd=cmd):
+                self.assertTrue(self.ok(cmd), guard.check_command(cmd, PROFILE))
+
     def test_write_tools_blocked_via_hook(self):
         for tool in ["Write", "Edit", "MultiEdit", "NotebookEdit"]:
             ok, _ = guard.decide({"tool_name": tool, "tool_input": {"file_path": "src/a.ts"}}, PROFILE)

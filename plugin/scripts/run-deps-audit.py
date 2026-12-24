@@ -23,6 +23,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -96,6 +97,25 @@ def findings_of(res: dict) -> tuple[list[dict], int]:
     return out[:MAX_FINDINGS], max(0, len(out) - MAX_FINDINGS)
 
 
+# Manifests this script cannot check: the audit says so instead of looking clean.
+OTHER_MANIFESTS = re.compile(r"(^|/)(requirements[\w.-]*\.txt|pyproject\.toml|Pipfile|setup\.py|go\.mod|Gemfile|pom\.xml|build\.gradle(\.kts)?"
+                             r"|Cargo\.toml|composer\.json|[^/]+\.csproj|pubspec\.yaml|mix\.exs|Package\.swift|deno\.jsonc?)$")
+VENDORED = re.compile(r"(^|/)(node_modules|vendor|dist|build|\.next)/")
+
+
+def not_covered(root: Path, tracked: list[str]) -> list[str]:
+    """Tracked manifests whose dependencies the audit of the root package-lock.json does not cover."""
+    tracked = [f for f in tracked if not VENDORED.search(f) and not aplib.is_test_path(f)]
+    out = [f for f in tracked if OTHER_MANIFESTS.search(f)]
+    try:
+        packages = json.loads((root / "package-lock.json").read_text(encoding="utf-8")).get("packages")
+        workspaces = {k for k, v in packages.items() if k and "node_modules/" not in k and isinstance(v, dict)}
+    except (OSError, ValueError, AttributeError):
+        workspaces = set()
+    out += [f for f in tracked if f.endswith("/package.json") and f.rsplit("/", 1)[0] not in workspaces]
+    return sorted(out)
+
+
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--root", type=Path, default=Path.cwd())
@@ -113,8 +133,6 @@ def main(argv=None) -> int:
     status, details = "SKIPPED", ""
     if not (root / "package.json").exists():
         details = "no package.json at the root"
-        if any(f.endswith("package.json") for f in aplib.git(root, "ls-files", check=False).splitlines()):
-            limitations.append("Dependencies not checked: package.json files exist only in sub-folders.")
     elif not (root / "package-lock.json").exists():
         details = "no package-lock.json (pnpm, yarn or bun lock files are not audited here)"
         limitations.append("Dependency vulnerabilities not checked: no package-lock.json.")
@@ -133,10 +151,16 @@ def main(argv=None) -> int:
         except RuntimeError as exc:
             status, details = "ERROR", str(exc)
             limitations.append("Dependency vulnerabilities not checked: npm audit failed.")
+    left = not_covered(root, [f for f in aplib.git(root, "ls-files", "-z", check=False).split("\0") if f])
+    if left:
+        limitations.append(f"Dependencies not checked for {len(left)} manifest(s) (only the package-lock.json of the root is): "
+                           + ", ".join(left[:10]) + (", …" if len(left) > 10 else "") + ".")
+    if any(f.startswith("supabase/functions/") for f in aplib.git(root, "ls-files", check=False).splitlines()):
+        limitations.append("Packages imported by address in the Edge Functions are not checked.")
     rep = {
         "schema_version": "1.0", "agent": "deps-audit", "tier": 0,
         "commit_sha": args.commit or aplib.head_sha(root) or "0000000",
-        "status": "INCOMPLETE" if status == "ERROR" or (status == "SKIPPED" and limitations) else "FAIL" if any(f["blocking"] for f in findings) else "PASS",
+        "status": "INCOMPLETE" if left or status == "ERROR" or (status == "SKIPPED" and limitations) else "FAIL" if any(f["blocking"] for f in findings) else "PASS",
         "summary": f"npm audit {status}: {len(findings)} finding(s). {details}"[:500],
         "scope": {"mode": "audit"},
         "findings": findings,

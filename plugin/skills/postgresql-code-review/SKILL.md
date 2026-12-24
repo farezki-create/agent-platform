@@ -42,7 +42,7 @@ Revue PostgreSQL/Supabase : requêtes, index, N+1, transactions, verrous, contra
 10. N+1 : boucle côté client/Edge Function émettant une requête par élément → regrouper (`in()`, jointure, RPC).
 11. Transactions : périmètre minimal, ordre d'acquisition des verrous constant (deadlocks), niveau d'isolation adapté, pas d'appel réseau dans une transaction.
 12. Contraintes : clés étrangères avec `ON DELETE` explicite, `NOT NULL`, `CHECK`, unicité ; index sur les colonnes de clé étrangère.
-13. Outils : `sqlfluff lint --dialect postgres`, `squawk` sur les migrations ; lis les tests pgTAP (`supabase/tests`) sans les exécuter contre une base réelle.
+13. Outils : lire les résultats de SQLFluff et Squawk dans `static-analysis.json`, sans les relancer ; lis les tests pgTAP (`supabase/tests`) sans les exécuter contre une base réelle.
 
 ## Checklist
 
@@ -61,7 +61,7 @@ Revue PostgreSQL/Supabase : requêtes, index, N+1, transactions, verrous, contra
 
 ## Outils autorisés
 
-- SQLFluff, Squawk (si installés) ; pgTAP en lecture.
+- Résultats de SQLFluff et Squawk dans `static-analysis.json` (lancés par l'agent principal, jamais par le relecteur) ; pgTAP en lecture.
 - Read, Grep, Glob, `git diff/log/show`.
 
 ## Contraintes

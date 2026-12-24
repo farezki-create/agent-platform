@@ -31,19 +31,24 @@ permissions:
   - {action: "shell", resource: "jq *", effect: allow}
   - {action: "shell", resource: "python3 agent-platform/scripts/detect-stack.py*", effect: allow}
   - {action: "shell", resource: "python3 agent-platform/scripts/detect-impact.py*", effect: allow}
-  - {action: "shell", resource: "python3 agent-platform/scripts/run-static-analysis.py*", effect: allow}
   - {action: "shell", resource: "python3 agent-platform/scripts/quality-gate.py*", effect: allow}
-  - {action: "shell", resource: "semgrep *", effect: allow}
-  - {action: "shell", resource: "gitleaks *", effect: allow}
-  - {action: "shell", resource: "trivy *", effect: allow}
-  - {action: "shell", resource: "sqlfluff lint*", effect: allow}
-  - {action: "shell", resource: "squawk *", effect: allow}
-  - {action: "shell", resource: "tflint*", effect: allow}
-  - {action: "shell", resource: "checkov *", effect: allow}
-  - {action: "shell", resource: "conftest test*", effect: allow}
-  - {action: "shell", resource: "terraform fmt -check*", effect: allow}
-  - {action: "shell", resource: "terraform validate*", effect: allow}
   - {action: "shell", resource: "git push*", effect: deny}
+  - {action: "shell", resource: "git difftool*", effect: deny}
+  - {action: "shell", resource: "git * --output=*", effect: deny}
+  - {action: "shell", resource: "git * --output *", effect: deny}
+  - {action: "shell", resource: "git * --ext-diff*", effect: deny}
+  - {action: "shell", resource: "git grep -O*", effect: deny}
+  - {action: "shell", resource: "git grep * -O*", effect: deny}
+  - {action: "shell", resource: "git grep *--open-files*", effect: deny}
+  - {action: "shell", resource: "rg *--pre *", effect: deny}
+  - {action: "shell", resource: "rg *--pre=*", effect: deny}
+  - {action: "shell", resource: "rg *--hostname-bin*", effect: deny}
+  - {action: "shell", resource: "sort *--compress-program*", effect: deny}
+  - {action: "shell", resource: "sort *--output*", effect: deny}
+  - {action: "shell", resource: "sort *-o *", effect: deny}
+  - {action: "shell", resource: "find * -ok*", effect: deny}
+  - {action: "shell", resource: "find * -fprint*", effect: deny}
+  - {action: "shell", resource: "find * -fls*", effect: deny}
   - {action: "shell", resource: "git commit*", effect: deny}
   - {action: "shell", resource: "git reset*", effect: deny}
   - {action: "shell", resource: "git checkout*", effect: deny}
@@ -151,7 +156,7 @@ Emplacement : .agents/skills/<skill>/SKILL.md (découverts nativement par OpenCo
 ## Permissions (moindre privilège)
 
 Profil `reviewer` : lecture seule, aucun accès réseau, pas de délégation.
-Commandes shell autorisées (rien d'autre) : `git diff*`, `git log*`, `git show*`, `git status*`, `git rev-parse*`, `git merge-base*`, `git ls-files*`, `git blame*`, `git grep*`, `git branch --show-current`, `ls*`, `cat *`, et les outils d'analyse listés dans `agent-platform/policies/permissions-policy.yaml`.
+Commandes shell autorisées (rien d'autre) : `git diff*`, `git log*`, `git show*`, `git status*`, `git rev-parse*`, `git merge-base*`, `git ls-files*`, `git blame*`, `git grep*`, `git branch --show-current`, `ls*`, `cat *`, et les autres commandes de lecture listées dans `agent-platform/policies/permissions-policy.yaml`.
 
 Interdictions absolues :
 - Modify business code or any file of the analysed repository.

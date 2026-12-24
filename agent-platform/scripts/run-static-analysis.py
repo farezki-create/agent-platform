@@ -65,6 +65,26 @@ def secret_scan(changes: list[dict], policy: dict, whole_files: bool = False) ->
                       "details": f"{len(findings)} potential secret(s) in {where}"}
 
 
+_ENV_VALUE = re.compile(r"^\s*(?:export\s+)?([A-Z][A-Z0-9_]*)\s*=\s*[\"']?[^\s\"'#]")
+
+
+def env_files(changes: list[dict]) -> list[dict]:
+    """Tracked .env files with values. The audit does not give them to a model: only this report names them."""
+    out = []
+    for ch in changes:
+        names = sorted({m.group(1) for ln in ch["added"] if (m := _ENV_VALUE.match(ln))}) if aplib.is_env_file(ch["path"]) else []
+        if names:
+            out.append({
+                "id": "SAST-000", "severity": "MEDIUM", "category": "security",
+                "title": "Environment file tracked by git", "file": ch["path"], "line": None,
+                "evidence": f"{len(names)} variable(s) with a value (values not shown): {', '.join(names)}"[:1000],
+                "impact": "If one of these values is a key or a password, anyone who can read the repository has it, history included.",
+                "recommendation": "Keep only an example file without values in git; rotate any real credential it held.",
+                "confidence": "MEDIUM", "finding_type": "POTENTIAL", "blocking": False,
+                "tool": "builtin-env-files", "cwe": "CWE-538"})
+    return out
+
+
 def collect_repo_content(root: Path, max_bytes: int = 1_000_000) -> tuple[list[dict], list[str]]:
     """Every tracked text file as a change whose added lines are its content."""
     changes, notes = [], []
@@ -97,6 +117,11 @@ def _run(cmd: list[str], cwd: Path, env: dict | None = None) -> subprocess.Compl
                               timeout=TIMEOUT, check=False)
     except subprocess.TimeoutExpired:
         return subprocess.CompletedProcess(cmd, TIMED_OUT, "", f"no answer after {TIMEOUT} s")
+
+
+def _arg(path: str) -> str:
+    """A file name of the repository as an argument: never read as an option by the tool."""
+    return f"./{path}"
 
 
 def run_external(root: Path, changed: list[str], tmp: Path,
@@ -153,7 +178,7 @@ def run_external(root: Path, changed: list[str], tmp: Path,
     # Semgrep on changed code files
     if shutil.which("semgrep") and code:
         p = _run(["semgrep", "scan", "--config", "p/default", "--json", "--quiet", "--metrics", "off",
-                  *(["."] if whole_repo else code)], root, env)
+                  *(["."] if whole_repo else map(_arg, code))], root, env)
         try:
             res = json.loads(p.stdout or "{}")
             sev = {"ERROR": "HIGH", "WARNING": "MEDIUM", "INFO": "LOW"}
@@ -161,7 +186,7 @@ def run_external(root: Path, changed: list[str], tmp: Path,
                 findings.append({"id": f"SAST-{200 + len(findings):03d}",
                                  "severity": sev.get(r.get("extra", {}).get("severity"), "MEDIUM"),
                                  "category": "security", "title": f"Semgrep: {r.get('check_id', '')[-120:]}",
-                                 "file": r.get("path"), "line": r.get("start", {}).get("line"),
+                                 "file": (r.get("path") or "").removeprefix("./") or None, "line": r.get("start", {}).get("line"),
                                  "evidence": (r.get("extra", {}).get("lines") or "see semgrep output")[:500],
                                  "impact": (r.get("extra", {}).get("message") or "")[:500] or "See rule.",
                                  "recommendation": "Apply the fix suggested by the rule or justify a false positive.",
@@ -209,25 +234,31 @@ def run_external(root: Path, changed: list[str], tmp: Path,
         skipped("deps-trivy", "trivy", "trivy not installed")
 
     # Database and IaC linters: status only, interpreted by the specialists.
+    not_trusted = "not run in an audit: it loads the configuration of the repository, which can name code to run"
     for name, tool, files, cmd in [
+        # --library-path none: a comment of a .sql file can otherwise name Python modules to import
         ("sql-sqlfluff", "sqlfluff", sql, ["sqlfluff", "lint", "--dialect", "postgres", "--format", "json",
-                                      *(["--ignore-local-config"] if whole_repo else [])]),
+                                           "--library-path", "none"]),
         ("migration-squawk", "squawk", migrations, ["squawk", "--reporter", "json"]),
     ]:
         if not files:
             continue
+        if whole_repo and tool == "sqlfluff":  # comments of the .sql files are configuration too
+            skipped(name, tool, not_trusted)
+            limits.append(f"{tool} not run: run it yourself on a repository you trust.")
+            continue
         if shutil.which(tool):
-            p = _run(cmd + files, root, env)
+            p = _run(cmd + [_arg(f) for f in files], root, env)
             checks.append({"name": name, "tool": tool, "status": "ERROR" if p.returncode == TIMED_OUT else "PASSED" if p.returncode == 0 else "FAILED",
                            "mandatory": False, "details": (p.stdout or p.stderr)[-1500:]})
         else:
             skipped(name, tool, f"{tool} not installed")
-    for name, tool, cmdf in [("iac-tflint", "tflint", lambda d: ["tflint", "--chdir", d, "--format", "compact"]),
-                             ("iac-checkov", "checkov", lambda d: ["checkov", "-d", d, "--compact", "--quiet"])]:
+    for name, tool, cmdf in [("iac-tflint", "tflint", lambda d: ["tflint", f"--chdir={_arg(d)}", "--format", "compact"]),
+                             ("iac-checkov", "checkov", lambda d: ["checkov", "-d", _arg(d), "--compact", "--quiet"])]:
         if not tf_dirs:
             continue
         if whole_repo:
-            skipped(name, tool, "not run in an audit: it loads the configuration of the repository, which can name code to run")
+            skipped(name, tool, not_trusted)
             limits.append(f"{tool} not run: run it yourself on a repository you trust.")
             continue
         if not shutil.which(tool):
@@ -285,6 +316,7 @@ def main(argv=None) -> int:
     findings, secret_check = secret_scan(changes, sec_policy, whole_files=args.all)
     if args.all:
         allow = sec_policy.get("secret_scan_allowlist_paths", [])
+        findings += env_files(changes)
         if allowed := sum(1 for ch in changes if aplib.match_any(ch["path"], allow)):
             limitations.append(f"{allowed} file(s) not scanned for secrets (lock files and paths allow-listed by the platform)")
     if notes_trunc := [n for n in limitations if "larger than" in n]:
@@ -294,6 +326,9 @@ def main(argv=None) -> int:
         with tempfile.TemporaryDirectory() as tmp:
             ext_f, ext_c, ext_l = run_external(root, [c["path"] for c in changes if c["status"] != "deleted"],
                                                Path(tmp), whole_repo=args.all)
+        if args.all:  # one key seen by both scanners is one finding, whatever is installed
+            seen = {(f["file"], f["line"]) for f in ext_f if f["tool"] == "gitleaks"}
+            findings = [f for f in findings if (f["file"], f["line"]) not in seen]
         findings += ext_f
         checks += ext_c
         limitations += ext_l
