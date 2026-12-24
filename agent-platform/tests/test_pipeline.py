@@ -6,6 +6,7 @@ import json
 import os
 import stat
 import subprocess
+import sys
 import tempfile
 import unittest
 from pathlib import Path
@@ -104,9 +105,10 @@ class Pipeline(unittest.TestCase):
 
     def test_an_open_audit_is_closed_and_kept(self):
         self.change_db_code()
-        self.repo.write(".agent-reports/audit/app-map.json", "{}")
+        self.repo.write(".agent-reports/audit/app-map.json", "not json")
         self.review(runner="none")
         self.assertEqual(sorted(p.name for p in (self.repo.path / ".agent-reports/audit").iterdir()), ["app-map.json", "closed"])
+        self.assertEqual(run([sys.executable, str(SCRIPTS / "repo-read.py"), "files"], cwd=self.repo.path).returncode, 0)
 
     def test_files_too_large_or_that_were_data_are_named(self):
         self.repo.write("src/list.json", "[" + "1," * 150_000 + "1]")
@@ -115,6 +117,43 @@ class Pipeline(unittest.TestCase):
         self.repo.write("src/big.ts", "// x\n" * 1_100_000)
         self.repo.commit("change")
         self.assertEqual(self.review()[1]["unread_files"], ["src/big.ts", "src/list.json"])
+
+    def scan(self):
+        out = self.repo.path / ".agent-reports/scan.json"
+        p = run([sys.executable, str(SCRIPTS / "run-static-analysis.py"), "--root", str(self.repo.path), "--base", "HEAD~1", "--head", "HEAD",
+                 "--no-external", "--out", str(out)])
+        self.assertEqual(p.returncode, 0, p.stderr)
+        return json.loads(out.read_text())
+
+    def test_no_added_line_escapes_the_secret_scan(self):
+        key = "AKIA" + "Q" * 16
+        os.symlink("x", self.repo.path / "becomes-a-file")
+        self.repo.write("mode.sh", "x\n")
+        self.repo.commit("before")
+        os.unlink(self.repo.path / "becomes-a-file")
+        os.chmod(self.repo.path / "mode.sh", 0o755)
+        files = {"docs/Mes notes.md": f"k {key}\n", 'docs/a"b\té.md': f"k {key}\n", "docs/z.attr": f"k {key}\n", "becomes-a-file": f"k {key}\n",
+                 "docs/plus.md": f"++ b/docs/z.md {key}\n", "docs/form.md": f"x\fdiff --git a/x b/x\u2028k\rk {key}\n",
+                 "docs/latin.md": "", "docs/last.md": f"diff --git a/a b/b\n@@ -0,0 +1 @@\nk {key}"}
+        for name, text in files.items():
+            self.repo.write(name, text)
+        (self.repo.path / "docs/latin.md").write_bytes(b"\xe9 " + key.encode())
+        self.repo.write(".gitattributes", "*.attr -diff\n")
+        self.repo.commit("keys")
+        self.assertEqual({f["file"] for f in self.scan()["findings"]}, set(files))
+
+    def test_a_binary_file_is_named(self):
+        (self.repo.path / "logo.bin").write_bytes(b"\0\1\2")
+        self.repo.commit("logo")
+        self.assertIn("1 binary", self.scan()["checks_executed"][0]["details"])
+        self.assertEqual(self.review()[1]["unread_files"], ["logo.bin"])
+
+    def test_a_diff_that_is_not_understood_is_not_a_success(self):
+        di = aplib.load_script("detect-impact")
+        self.change_db_code()
+        di._parse_patch = lambda raw: []
+        changes, notes = di.collect_git_changes(self.repo.path, "HEAD~1", "HEAD", False, 5_000_000)
+        self.assertTrue(changes and "content not analysed" in notes[0])
 
     def test_a_rule_of_the_repository_does_not_see_a_masked_value(self):
         self.repo.write("agent-platform/policies/review-policy.yaml", "routing:\n  conditional:\n    ai-llm-reviewer:\n      content_patterns: ['AKIAQ', 'region']\n")

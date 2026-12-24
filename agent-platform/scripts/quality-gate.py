@@ -267,12 +267,12 @@ def to_markdown(res: dict, exception_notes: list[str]) -> str:
              f"- Anomalies (hors exceptions) : " + ", ".join(f"{k} {v}" for k, v in res["counts"].items()),
              ""]
     if unread := res.get("unread_files"):
-        names = ", ".join("`" + f.replace("`", "'").replace("\n", " ") + "`" for f in unread[:20])
-        lines += [f"> **À relire par une personne : {len(unread)} fichier(s) modifié(s) que les relecteurs n'ouvrent pas** (données ou secrets possibles) : "
+        names = ", ".join(aplib.md_code(f) for f in unread[:20])
+        lines += [f"> **À relire par une personne : {len(unread)} fichier(s) modifié(s) que les relecteurs n'ouvrent pas** (données, secrets possibles, binaires ou trop gros) : "
                   + names + (f" et {len(unread) - 20} autres" if len(unread) > 20 else "") + ". Le verdict ne porte pas sur leur contenu.", ""]
     if res["reasons"]:
         lines += ["## Raisons du verdict", ""]
-        lines += [f"- **{r['verdict']}** `{r['code']}` — {r['message']}" for r in res["reasons"]]
+        lines += [f"- **{r['verdict']}** `{r['code']}` — {aplib.md_text(r['message'])}" for r in res["reasons"]]
         lines.append("")
     lines += ["## Revues", "", "| Agent | Requis | État | Statut déclaré | Statut retenu |",
               "|---|---|---|---|---|"]
@@ -287,12 +287,11 @@ def to_markdown(res: dict, exception_notes: list[str]) -> str:
         for f in res["findings"]:
             loc = f"{f['file']}:{f['line']}" if f["file"] else "—"
             block = "exception" if f["excepted"] else ("oui" if f["blocking"] else "non")
-            title = f["title"].replace("|", "\\|")
             lines.append(f"| {f['severity']} | {f.get('finding_type', '')} | {block} | {f['category']} | "
-                         f"`{loc}` | {title} | {', '.join(f['sources'])} |")
+                         f"{aplib.md_code(loc)} | {aplib.md_text(f['title'])} | {', '.join(f['sources'])} |")
         lines.append("")
     if exception_notes:
-        lines += ["## Exceptions ignorées", ""] + [f"- {n}" for n in exception_notes] + [""]
+        lines += ["## Exceptions ignorées", ""] + [f"- {aplib.md_text(n)}" for n in exception_notes] + [""]
     lines.append("_Verdict calculé par `agent-platform/scripts/quality-gate.py` (déterministe, sans LLM)._")
     return "\n".join(lines) + "\n"
 

@@ -23,7 +23,7 @@ What a model cannot influence:
   times. The main agent may group them in <dir>/duplicates.json
   ({"groups": [["code-reviewer#1:CR-001", "saas-product-reviewer#1:SAAS-003"]]},
   names given by --list). A group is accepted only between different reviewers,
-  on one file or in one category; the most severe finding speaks for the group,
+  each on the file or in the category of another one; the most severe finding speaks for the group,
   and the report lists what every group holds, so grouping can neither lower a
   severity nor hide a finding. It does raise the score, since a group counts
   once: the report says how many findings the main agent grouped.
@@ -152,8 +152,12 @@ def apply_groups(findings: list[dict], groups, notes: list[dict]) -> list[dict]:
         if len(reviewers) != len(set(reviewers)):
             refuse(f"deux constats du même relecteur ({', '.join(group)})")
             continue
-        if (len({m["file"] for m in members}) > 1 or not members[0]["file"]) and len({m["category"] for m in members}) > 1:
-            refuse(f"ni le même fichier, ni la même catégorie ({', '.join(group)})")
+        near, left = [members[0]], members[1:]
+        while more := [m for m in left if any(m["category"] == n["category"] or (m["file"] and m["file"] == n["file"]) for n in near)]:
+            near += more
+            left = [m for m in left if not any(m is n for n in more)]
+        if left:
+            refuse(f"un constat n'a ni le même fichier ni la même catégorie qu'un autre du groupe ({', '.join(group)})")
             continue
         members.sort(key=strength)
         head = members[0]
@@ -374,14 +378,17 @@ def evaluate(audit_dir: Path, app_map: dict, policy: dict, review_policy: dict, 
         score = penalty = None
         if status in ("ASSESSED", "PARTIAL"):
             score, penalty = score_of(own, scoring)
-            tests = (app_map.get("inventory") or {}).get("tests") or {}
             most = scoring["max_score_without_tests"]
-            if d == "tests" and tests.get("code_files") and not tests.get("test_files") and score > most:
+            if d == "tests" and app_map["inventory"]["tests"].get("untested") and score > most:
                 score = most
                 limitations.append({"source": "audit-report", "text": f"aucun fichier de test dans le dépôt : la note des tests ne dépasse pas {most}."})
         domains_out.append({
             "id": d, "label": cfg["label"], "lead": cfg["lead"], "status": status, "weight": cfg.get("weight", 0),
             "score": score, "grade": grade_of(score, scoring["grades"]), "penalty": penalty, "coverage_pct": coverage,
+            # serious findings of the lead counted in another domain, where their category puts them
+            "lead_elsewhere": sum(1 for f in active if f["domain"] != d and f["severity"] in ("CRITICAL", "HIGH")
+                                  and any(s.split("#")[0] == cfg["lead"] for s in f["sources"]))
+            if sum(c["lead"] == cfg["lead"] for c in domains_cfg.values()) == 1 else 0,
             "counts": {s: sum(1 for f in own if f["severity"] == s) for s in aplib.SEVERITIES},
         })
         if status == "NOT_ASSESSED":
@@ -460,21 +467,7 @@ def evaluate(audit_dir: Path, app_map: dict, policy: dict, review_policy: dict, 
 # --------------------------------------------------------------------------- #
 # Markdown
 # --------------------------------------------------------------------------- #
-def _txt(text) -> str:
-    """Free text (written by a model, a tool or the audited code) shown as text.
-
-    One line, no HTML, no link, no image, no table cell: the content of the
-    audited repository must not be able to shape the report.
-    """
-    s = " ".join(str(text).split())
-    s = s.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
-    s = re.sub(r"([\\`*_\[\]|~])", r"\\\1", s)
-    s = s.replace("://", ":&#47;&#47;")
-    return re.sub(r"(?i)\bwww\.", "www&#46;", s)
-
-
-def _code(text) -> str:
-    return "`" + " ".join(str(text).split()).replace("`", "'").replace("|", "¦") + "`"
+_txt, _code = aplib.md_text, aplib.md_code
 
 
 def _loc(f: dict) -> str:
@@ -510,6 +503,9 @@ def to_markdown(res: dict, app_map: dict, policy: dict) -> str:
         out.append(f"| {d['label']} | {d['grade'] or '—'} | {d['score'] if d['score'] is not None else '—'} | "
                    f"{c['CRITICAL']} | {c['HIGH']} | {c['MEDIUM']} | {c['LOW']} | {STATE_FR[d['status']]}"
                    + (f" ({d['coverage_pct']:g} % lus)" if d["coverage_pct"] is not None and d["status"] != "ASSESSED" else "") + " |")
+    if away := [d for d in res["domains"] if d["lead_elsewhere"] and d["grade"] in ("A", "B")]:
+        out += ["", "Un constat ne compte que dans un domaine. Pour les domaines qui suivent, des constats critiques ou élevés du même relecteur "
+                "sont comptés ailleurs : leur bonne note ne dit pas tout. " + " · ".join(f"{d['label']} : {d['lead_elsewhere']}" for d in away) + "."]
     cmp_ = res["comparison"]
     if cmp_:
         out += ["", "## Évolution depuis l'audit précédent", "",
@@ -564,9 +560,9 @@ def to_markdown(res: dict, app_map: dict, policy: dict) -> str:
         out += ["### Constats regroupés", "", "Ce que chaque groupe contient. Un problème différent de celui qui donne son nom au groupe est aussi à corriger.", ""]
         for f in groups:
             out.append(f"- #{f['rank']} {_txt(f['title'])}")
-            seen = {f["title"]}
+            seen = {(f["title"], f["file"], f["line"])}
             out += [f"  - [{m['severity']}] {_txt(m['title'])} — {_loc(m)} : {_txt(m['recommendation'][:300])}"
-                    for m in f["merged"] if m["title"] not in seen and not seen.add(m["title"])]
+                    for m in f["merged"] if (at := (m["title"], m["file"], m["line"])) not in seen and not seen.add(at)]
         out.append("")
     quick = [f for f in active if f["effort"] == "S" and f["severity"] in ("CRITICAL", "HIGH", "MEDIUM")]
     if quick:

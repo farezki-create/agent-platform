@@ -642,6 +642,8 @@ def inventory(files: list[dict], excluded: list[dict], deps: set[str]) -> dict:
         "dependencies": len(deps),
         "tests": {
             "test_files": len(test_files),
+            # no test at all, files left out of the reading included; Rust tests may live inside the source files
+            "untested": bool(code_files) and not any(aplib.is_test_path(p) or p.endswith(".rs") for p in all_paths),
             "code_files": len(code_files),
             "test_lines": sum(f["lines"] for f in test_files),
             "code_lines": sum(f["lines"] for f in code_files),

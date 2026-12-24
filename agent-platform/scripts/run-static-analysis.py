@@ -338,8 +338,11 @@ def main(argv=None) -> int:
         findings += env_files(changes)
         if allowed := sum(1 for ch in changes if aplib.match_any(ch["path"], allow)):
             limitations.append(f"{allowed} file(s) not scanned for secrets (lock files and paths allow-listed by the platform)")
-    if notes_trunc := [n for n in limitations if "larger than" in n]:
-        secret_check.update(status="ERROR", details="diff too large to scan: " + notes_trunc[0])
+    if notes_trunc := [n for n in limitations if "content not analysed" in n]:
+        secret_check.update(status="ERROR", details="diff not scanned: " + notes_trunc[0])
+    if binary := [ch["path"] for ch in changes if ch.get("binary")]:
+        secret_check["details"] += f"; {len(binary)} binary or oversized file(s) not scanned"
+        limitations.append(f"{len(binary)} binary or oversized file(s) not scanned for secrets: " + ", ".join(json.dumps(p) for p in binary[:20]))
     checks = [secret_check]
     if not args.no_external:
         with tempfile.TemporaryDirectory() as tmp:

@@ -14,6 +14,7 @@ import stat
 import tempfile
 import shutil
 import socket
+import sys
 import threading
 import time
 import unittest
@@ -320,8 +321,8 @@ class Scores(AuditRepo):
 
     def test_no_test_file_caps_the_score_of_the_tests(self):
         m = self.map()
-        for n, wanted in ((0, 20), (3, 100)):
-            m["inventory"]["tests"].update(test_files=n, code_files=4)
+        for untested, wanted in ((True, 20), (False, 100)):
+            m["inventory"]["tests"]["untested"] = untested
             (self.dir / "app-map.json").write_text(json.dumps(m))
             self.deliver(m)
             self.assertEqual(next(d for d in self.audit()["domains"] if d["id"] == "tests")["score"], wanted)
@@ -381,6 +382,29 @@ class Scores(AuditRepo):
         fs = self.audit()["findings"]
         self.assertEqual(len(fs), 1)
         self.assertEqual({fs[0]["file"], fs[0]["merged"][0]["file"]}, {"src/App.tsx", "src/Login.tsx"})
+        self.deliver(self.map(), {"code-reviewer": [a], "security-reviewer": [{**a, "file": "src/Login.tsx"}]})  # one title
+        self.group(["code-reviewer#1:SEC-001", "security-reviewer#1:SEC-001"])
+        self.assertEqual(len(self.audit()["findings"]), 1)
+        text = (self.dir / "audit.md").read_text()
+        self.assertTrue("src/App.tsx" in text and "src/Login.tsx" in text)
+
+    def test_a_group_may_be_linked_through_one_of_its_findings(self):
+        a = finding(title="env tracked", file="src/App.tsx", line=1, category="secrets", severity="HIGH", blocking=True)
+        self.deliver(self.map(), {"code-reviewer": [{**a, "file": "src/Login.tsx", "title": "env not ignored"}], "security-reviewer": [a],
+                                  "reliability-reviewer": [{**a, "title": "env in the image", "category": "reliability"}]})
+        self.group(["code-reviewer#1:SEC-001", "reliability-reviewer#1:SEC-001", "security-reviewer#1:SEC-001"])
+        self.assertEqual(len(self.audit()["findings"]), 1)
+
+    def test_a_domain_says_when_its_serious_findings_count_elsewhere(self):
+        self.deliver(self.map(), {"frontend-ux-reviewer": [finding(title="key", file="src/App.tsx", line=1, severity="HIGH", blocking=True)]})
+        self.assertEqual([d["lead"] for d in self.audit()["domains"] if d["lead_elsewhere"]], ["frontend-ux-reviewer"])
+        self.assertIn("leur bonne note ne dit pas tout", (self.dir / "audit.md").read_text())
+
+    def test_untested_counts_the_files_left_out_and_rust(self):
+        tests = aplib.load_script("map-app").inventory
+        code = {"path": "a.ts", "kind": "code", "text": "", "lines": 1, "imports": set(), "domains": []}
+        for more, out, wanted in (([], [], True), ([], [{"path": "tests/a.test.ts", "reason": "generated"}], False), ([{**code, "path": "b.rs"}], [], False)):
+            self.assertEqual(tests([code, *more], out, set())["tests"]["untested"], wanted)
 
     def test_what_the_scripts_say_is_never_cut_from_the_report(self):
         self.deliver(self.map(), limitations=[f"limit {n}" for n in range(100)])
@@ -573,6 +597,12 @@ class Scores(AuditRepo):
         self.deliver(self.map(), {"code-reviewer": [c], "security-reviewer": [b]})
         fs = self.audit()["findings"]
         self.assertEqual([(f["title"], [m["recommendation"] for m in f["merged"]]) for f in fs], [("open", ["other advice"])])
+
+    def test_a_short_sha_is_refused_before_the_gate(self):
+        self.save([report("code-reviewer", sha=self.sha[:8])], "code-reviewer", "1")
+        p = run([sys.executable, str(SCRIPTS / "save-reports.py"), "--validate-only", "--commit", self.sha, "--dir", str(self.dir / "reports")],
+                cwd=self.repo.path)
+        self.assertIn("INVALID", p.stdout, p.stderr)
 
     def test_save_reports_keeps_the_lots_apart(self):
         for lot in ("1", "2"):

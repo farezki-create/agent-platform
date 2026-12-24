@@ -145,12 +145,11 @@ class Repo:
         self.withheld: set[str] = set()
         self.digests: dict[str, str] = {}
         folder = self.root / AUDIT
-        if not os.path.lexists(folder / "app-map.json"):
+        # closed: this audit is over (audit-report.py, map-app.py --close)
+        if not os.path.lexists(folder / "app-map.json") or (folder / "closed").is_file():
             return
         try:
             m = json.loads((folder / "app-map.json").read_text(encoding="utf-8"))
-            if (folder / "closed").is_file():  # this audit is over (audit-report.py, map-app.py --close)
-                return
             self.withheld = {key(e["path"]) for e in m["excluded"] if e.get("withheld")}
             self.checked = {key(e["path"]) for e in m["excluded"] if not e.get("withheld") and not e.get("unscanned")}
             self.checked |= {key(f) for lot in m["lots"] for f in lot["files"]}

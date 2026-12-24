@@ -64,6 +64,7 @@
           "grade": {"type": ["string", "null"], "enum": ["A", "B", "C", "D", "E", null]},
           "penalty": {"type": ["number", "null"], "minimum": 0},
           "coverage_pct": {"type": ["number", "null"], "minimum": 0, "maximum": 100, "description": "Files declared read by the lead reviewer; null when it had none to read."},
+          "lead_elsewhere": {"type": "integer", "minimum": 0, "description": "CRITICAL and HIGH findings of the lead counted in another domain."},
           "counts": {"$ref": "#/$defs/counts"}
         }
       }

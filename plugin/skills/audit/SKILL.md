@@ -117,8 +117,8 @@ tu ne corriges aucune anomalie dans ce workflow. `D` = `.agent-reports/audit`.
    correction**, même s'ils sont décrits dans deux fichiers, et seulement ceux-là : deux défauts
    sur une même ligne (un index absent et un type mal choisi) restent séparés. Écris les groupes dans `D/duplicates.json` :
    `{"groups": [["code-reviewer#1:CR-001", "saas-product-reviewer#1:SAAS-003"]]}`.
-   Dans le doute, ne regroupe pas. Le script refuse un groupe qui n'a ni le
-   même fichier ni la même catégorie, ou qui a deux constats du même relecteur, et garde la
+   Dans le doute, ne regroupe pas. Le script refuse un groupe dont un constat n'a
+   ni le fichier ni la catégorie d'un autre, ou qui a deux constats du même relecteur, et garde la
    sévérité la plus haute.
    Rapport (déterministe, fait foi) :
    `python3 "${CLAUDE_PLUGIN_ROOT}/scripts/audit-report.py" --dir .agent-reports/audit --harness "<outil>" --model "<modèle des relecteurs>"`

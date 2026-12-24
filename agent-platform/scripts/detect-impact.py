@@ -38,42 +38,63 @@ def _parse_name_status(raw: str) -> list[dict]:
         code = status[0]
         if code in ("R", "C"):
             out.append({"status": "renamed" if code == "R" else "copied",
-                        "old_path": parts[i + 1], "path": parts[i + 2]})
+                        "old_path": parts[i + 1], "path": parts[i + 2], "retyped": False})
             i += 3
         else:
             label = {"A": "added", "D": "deleted", "M": "modified",
                      "T": "modified", "U": "modified"}.get(code, "modified")
-            out.append({"status": label, "old_path": None, "path": parts[i + 1]})
+            out.append({"status": label, "old_path": None, "path": parts[i + 1], "retyped": code == "T"})
             i += 2
     return out
 
 
-def _parse_patch(raw: str) -> dict[str, dict[str, list[str]]]:
-    """Map new-path (or old path for deletions) -> added/removed lines."""
-    files: dict[str, dict[str, list[str]]] = {}
-    current: dict[str, list[str]] | None = None
-    old_name = new_name = None
-    for line in raw.splitlines():
-        if line.startswith("diff --git "):
-            current = {"added": [], "removed": []}
-            old_name = new_name = None
-            continue
-        if current is None:
-            continue
-        if line.startswith("--- "):
-            old_name = None if line[4:] == "/dev/null" else line[6:]
-            continue
-        if line.startswith("+++ "):
-            new_name = None if line[4:] == "/dev/null" else line[6:]
-            key = new_name or old_name
-            if key:
-                files[key] = current
-            continue
-        if line.startswith("+"):
-            current["added"].append(line[1:])
-        elif line.startswith("-"):
-            current["removed"].append(line[1:])
-    return files
+WHOLE_MAX_BYTES = 5_000_000
+_HUNK = re.compile(r"@@ -\d+(?:,(\d+))? \+\d+(?:,(\d+))? @@")
+
+
+def _parse_patch(raw: str) -> list[dict]:
+    """One {added, removed, binary} per `diff --git` block, in order. Headers are only looked for outside the
+    changed lines, whose number git announces: what a file contains cannot pass for a header."""
+    blocks: list[dict] = []
+    old = new = 0
+    for line in raw.split("\n"):
+        if old > 0 or new > 0:
+            if line.startswith("+"):
+                blocks[-1]["added"].append(line[1:])
+                new -= 1
+            elif line.startswith("-"):
+                blocks[-1]["removed"].append(line[1:])
+                old -= 1
+            elif not line.startswith("\\"):  # context, if git is configured to give some
+                old, new = old - 1, new - 1
+        elif line.startswith("diff --git "):
+            blocks.append({"added": [], "removed": [], "binary": False})
+        elif blocks and (m := _HUNK.match(line)):
+            old, new = (int(n) if n is not None else 1 for n in m.groups())
+        elif blocks and line.startswith("Binary files "):
+            blocks[-1]["binary"] = True
+    return blocks
+
+
+def _git_bytes(root: Path, *args: str, stdin: bytes | None = None) -> bytes:
+    p = subprocess.run(["git", "-C", str(root), *args], env=aplib.git_env(root), input=stdin, capture_output=True, check=False)
+    if p.returncode != 0:
+        raise RuntimeError(f"git {args[0]} failed: {p.stderr.decode('utf-8', 'replace').strip()[:300]}")
+    return p.stdout
+
+
+def _whole(root: Path, path: str, commit: str | None) -> list[str] | None:
+    """Every line of a file (`commit`: "" for the index, None for the working tree); None: binary or not readable."""
+    try:
+        if commit is not None:
+            data = _git_bytes(root, "cat-file", "blob", f"{commit}:{path}")
+        elif (root / path).is_symlink() or (root / path).stat().st_size > WHOLE_MAX_BYTES:
+            return None
+        else:
+            data = (root / path).read_bytes()
+    except (OSError, RuntimeError):
+        return None
+    return None if b"\0" in data[:8000] or len(data) > WHOLE_MAX_BYTES else data.decode("utf-8", "replace").split("\n")
 
 
 def collect_git_changes(root: Path, base: str | None, head: str | None,
@@ -88,39 +109,48 @@ def collect_git_changes(root: Path, base: str | None, head: str | None,
     else:
         rng = ["HEAD"]
     names = aplib.git(root, "diff", "--name-status", "-z", "-M", *rng)
-    patch = aplib.git(root, "diff", "-U0", "--no-color", "--no-ext-diff", "-M", *rng)
+    patch = _git_bytes(root, "diff", "--no-ext-diff", "--no-textconv", "--submodule=short", "-U0", "--no-color", "-M", *rng)
     changes = _parse_name_status(names)
-    if len(patch.encode("utf-8", "ignore")) > max_bytes:
+    if len(patch) > max_bytes:
         notes.append(f"diff larger than {max_bytes} bytes: content not analysed, "
                      "all specialists required (fail closed)")
-        patch = ""
-    lines = _parse_patch(patch)
+        blocks = []
+    else:
+        blocks = _parse_patch(patch.decode("utf-8", "replace"))
+        # by rank and not by name, which git may quote; a change of type (file to link) has two blocks
+        if len(blocks) != sum(2 if ch["retyped"] else 1 for ch in changes):
+            notes.append("diff not understood: content not analysed, all specialists required (fail closed)")
+            blocks = []
+    todo = iter(blocks)
+    at = "" if staged else (rng[0].split("...")[1] if base and head else None)
     for ch in changes:
-        content = lines.get(ch["path"]) or lines.get(ch["old_path"] or "") or {}
-        ch["added"] = content.get("added", [])
-        ch["removed"] = content.get("removed", [])
+        own = [next(todo) for _ in range(2 if ch["retyped"] else 1)] if blocks else []
+        del ch["retyped"]
+        ch["added"] = [line for b in own for line in b["added"]]
+        ch["removed"] = [line for b in own for line in b["removed"]]
+        if any(b["binary"] for b in own) and ch["status"] != "deleted":
+            # binary for git, maybe only because a .gitattributes of the branch says so
+            whole = _whole(root, ch["path"], at)
+            ch["added"], ch["binary"] = whole or [], whole is None
     if not base and not staged:  # working tree: include untracked files
         untracked = aplib.git(root, "ls-files", "--others", "--exclude-standard", "-z")
         for path in filter(None, untracked.split("\0")):
-            fp = root / path
-            try:
-                added = fp.read_text(encoding="utf-8").splitlines() if fp.stat().st_size < 1_000_000 else []
-            except (UnicodeDecodeError, OSError):
-                added = []
+            whole = _whole(root, path, None)
             changes.append({"status": "added", "old_path": None, "path": path,
-                            "added": added, "removed": []})
+                            "added": whole or [], "removed": [], "binary": whole is None})
     return changes, notes
 
 
 def _sizes(root: Path, names: list[str]) -> list[int]:
     """Sizes of `commit:path` objects (0 when absent)."""
-    p = subprocess.run(["git", "-C", str(root), "cat-file", "--batch-check=%(objectsize)"], env=aplib.git_env(root),
-                       input="".join(f"{n}\n" for n in names), capture_output=True, text=True, check=False)
-    return [int(line) if line.isdigit() else 0 for line in p.stdout.splitlines()]
+    sizes = _git_bytes(root, "cat-file", "--batch-check=%(objectsize)", stdin="".join(f"{n}\n" for n in names).encode()).split(b"\n")[:-1]
+    if len(sizes) != len(names):
+        raise RuntimeError("git cat-file: one answer per file expected")
+    return [int(size) if size.isdigit() else 0 for size in sizes]
 
 
 def withhold(root: Path, changes: list[dict], base: str | None, head: str | None) -> list[str]:
-    """Changed files that repo-read.py does not open in a review: secrets, data, too large. Their lines are not
+    """Changed files that repo-read.py does not open in a review: secrets, data, binary, too large. Their lines are not
     analysed either (a rule of the repository could quote them); they are named, so that a person reads them.
     The values that look like a secret in the other files are masked, for the same reason."""
     before = aplib.git(root, "merge-base", base, head, check=False).strip() if base and head else base or "HEAD"
@@ -135,7 +165,7 @@ def withhold(root: Path, changes: list[dict], base: str | None, head: str | None
         ch["added"], ch["removed"] = [], []
     for ch, *sizes in zip(plain, old, new):
         size = max(sizes)
-        if size > reader.MAX_BYTES or any(aplib.is_secret_file(p) or aplib.is_data(p, size) for p in (ch["path"], ch.get("old_path")) if p):
+        if ch.get("binary") or size > reader.MAX_BYTES or any(aplib.is_secret_file(p) or aplib.is_data(p, size) for p in (ch["path"], ch.get("old_path")) if p):
             ch["added"], ch["removed"] = [], []
             if ch["status"] != "deleted":
                 unread.append(ch["path"])
@@ -286,7 +316,10 @@ def main(argv: list[str] | None = None) -> int:
         commit = args.commit or aplib.head_sha(root, args.head or "HEAD")
         mode = "staged" if args.staged else ("range" if args.base else "worktree")
 
-    unread = [] if mode in ("changes-json", "repo") else withhold(root, changes, args.base, args.head)
+    unread = []
+    if mode not in ("changes-json", "repo") and changes:
+        base, head = (aplib.commit_sha(root, r) if r else None for r in (args.base, args.head))
+        unread = withhold(root, changes, base, head)
     routed = route(changes, policy, full=args.full,
                    extra_agents=args.extra_agent, notes=notes)
     result = {

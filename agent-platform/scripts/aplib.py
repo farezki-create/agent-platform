@@ -569,9 +569,26 @@ def git(root: Path, *args: str, check: bool = True) -> str:
     return proc.stdout
 
 
+def md_text(text) -> str:
+    """Free text (written by a model, a tool or the audited code) shown as text.
+
+    One line, no HTML, no link, no image, no table cell: the content of the
+    audited repository must not be able to shape the report.
+    """
+    s = " ".join(str(text).split())
+    s = s.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
+    s = re.sub(r"([\\`*_\[\]|~])", r"\\\1", s)
+    s = s.replace("://", ":&#47;&#47;")
+    return re.sub(r"(?i)\bwww\.", "www&#46;", s)
+
+
+def md_code(text) -> str:
+    return "`" + " ".join(str(text).split()).replace("`", "'").replace("|", "¦") + "`"
+
+
 def commit_sha(root: Path, ref: str) -> str:
     """Full SHA of a commit or tag. A name that git would read as an option is refused."""
-    if not ref or ref.startswith("-") or "{/" in ref:  # {/text}: searches the messages, which may hold a secret
+    if not ref or ref[0] in "-:" or "{/" in ref:  # {/text} and :/text: search the messages, which may hold a secret
         raise RuntimeError(f"not the name of a commit: {ref[:80]!r}")
     return git(root, "rev-parse", "--verify", "--quiet", ref + "^{commit}").strip()
 

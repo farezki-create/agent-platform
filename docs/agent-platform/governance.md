@@ -30,7 +30,8 @@ Claude Code, le garde-fou refuse aux relecteurs les sorties enregistrées par l'
 lit ni dans quel pays : c'est à vous de le vérifier avant de lancer `live`.
 
 **Vos accords** : `--trusted-by-user`, `--include-data`, `--include-flagged`,
-`--trust-config`, `--repository-exceptions`, `--allow-private`, `--registry` et le fichier
+`--trust-config`, `--repository-exceptions`, `--allow-private`, `--registry`, `--pass-env` (donne
+une variable de votre session au code du dépôt audité) et le fichier
 `live/target.json` sont écrits par l'agent principal d'après votre réponse ; les scripts ne
 peuvent pas la vérifier. Avec le plugin Claude Code, un contrôle demande en plus votre
 confirmation dans ces cas. Ailleurs, gardez les demandes d'autorisation actives.
@@ -67,10 +68,13 @@ instructions d'un relecteur garde tous ses outils : les commandes l'interdisent,
 vérifie et le rapport ne peut pas le montrer.
 
 En CI, les instructions des relecteurs viennent de la base et non de la branche relue ; ils ont la consigne d'y
-lire aussi leurs skills. Claude Code est lancé sans les réglages, le `CLAUDE.md` ni les serveurs MCP du projet ;
+lire aussi leurs skills. Un relecteur que la branche ajoute n'est pas dans la base : ses instructions viennent alors
+de la branche, et seul le journal de la CI le dit. Claude Code est lancé sans les réglages, le `CLAUDE.md` ni les serveurs MCP du projet ;
 une version qui n'a pas ces options n'est pas lancée. Avec Codex, rien de tel : il peut charger l'`AGENTS.md` de
 la branche. Les scripts viennent toujours de la branche : protégez `agent-platform/`, `.claude/`, `.agents/`,
-`AGENTS.md` et `.github/workflows/` par CODEOWNERS.
+`AGENTS.md` et `.github/workflows/` par CODEOWNERS. CODEOWNERS bloque la fusion, pas l'exécution : une personne qui
+peut pousser une branche dans le dépôt peut changer un script et lire la clé du modèle. Pour l'éviter, mettez la clé
+dans un environnement GitHub avec approbation.
 
 Les analyseurs (Semgrep, Trivy, Squawk…) chargent la configuration du dépôt analysé ou
 vont sur le réseau : l'agent principal les lance avec `run-static-analysis.py`, sans les
@@ -193,8 +197,11 @@ approbateur ou sans raison est ignorée. Une exception ne lève pas un INCOMPLET
 Recommandé (`.github/CODEOWNERS`, non créé automatiquement) :
 
 ```
+/agent-platform/            @equipe-plateforme
 /agent-platform/policies/   @equipe-securite
-/agent-platform/registry/   @equipe-plateforme
+/.claude/                   @equipe-plateforme
+/.agents/                   @equipe-plateforme
+/AGENTS.md                  @equipe-plateforme
 /.github/workflows/         @equipe-plateforme
 ```
 

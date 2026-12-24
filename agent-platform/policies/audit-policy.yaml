@@ -537,10 +537,10 @@ live:
             recommendation: "Créer un index sur les colonnes de la clé étrangère (CREATE INDEX CONCURRENTLY)."
             effort: S
         - id: sql-unused-indexes
-          what: "Index jamais utilisés depuis la dernière remise à zéro des statistiques (`stats_reset` : trop récente, elle ne prouve rien)."
+          what: "Les 50 plus grands index jamais utilisés depuis la dernière remise à zéro des statistiques (`stats_reset` : trop récente, elle ne prouve rien)."
           sql: "select s.schemaname, s.relname as table_name, s.indexrelname as index_name, pg_relation_size(s.indexrelid) as bytes, (select d.stats_reset from pg_stat_database d where d.datname = current_database()) as stats_reset from pg_stat_user_indexes s join pg_index i on i.indexrelid = s.indexrelid where s.schemaname = 'public' and s.idx_scan = 0 and not i.indisunique and not i.indisprimary and not i.indisexclusion order by 4 desc limit 50"
         - id: sql-table-sizes
-          what: "Taille des tables et nombre de lignes estimé (statistiques, sans lecture des lignes ; -1, ou 0 avant PostgreSQL 14 : table jamais analysée, nombre inconnu, se fier à total_bytes)."
+          what: "Taille des 50 plus grandes tables et nombre de lignes estimé (statistiques, sans lecture des lignes ; -1, ou 0 avant PostgreSQL 14 : table jamais analysée, nombre inconnu, se fier à total_bytes)."
           sql: "select n.nspname as schema, c.relname as table_name, c.reltuples::bigint as estimated_rows, pg_total_relation_size(c.oid) as total_bytes from pg_class c join pg_namespace n on n.oid = c.relnamespace where c.relkind = 'r' and n.nspname = 'public' order by 4 desc limit 50"
         - id: sql-security-definer-functions
           what: "Fonctions SECURITY DEFINER du schéma public ; `executable_by_api` : un rôle de l'API peut les appeler (jamais une fonction de déclencheur) ; `search_path_set` : leur search_path est fixé."

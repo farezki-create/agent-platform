@@ -152,7 +152,7 @@ def main(argv=None) -> int:
         errors = aplib.validate(rep, schema)
         if isinstance(rep, dict) and rep.get("agent") != path.stem.split("--")[0]:
             errors.append("agent field does not match file name")
-        if args.commit and isinstance(rep, dict) and not str(rep.get("commit_sha", "")).startswith(args.commit[:7]):
+        if args.commit and isinstance(rep, dict) and str(rep.get("commit_sha", "")).lower() != args.commit.lower():
             errors.append(f"commit {rep.get('commit_sha')} != {args.commit}")
         if errors:
             rc = 1
