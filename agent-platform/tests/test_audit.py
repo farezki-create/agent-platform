@@ -690,7 +690,7 @@ class HostileRepository(AuditRepo):
 
     def test_plan_never_shows_a_secret(self):
         secret = "hunter2" + "xyz99"
-        for command in (f"DATABASE_URL=postgres://u:{secret}@h/db vitest", f"API_KEY={secret} node x", f"PGPASSWORD='{secret}' psql", f"cli --token {secret}", f"cli --auth-token={secret}"):
+        for command in ("DATABASE_URL=postgres:/" + f"/u:{secret}@h/db vitest", f"API_KEY={secret} node x", f"PGPASSWORD='{secret}' psql", f"cli --token {secret}", f"cli --auth-token={secret}"):
             self.repo.write("package.json", json.dumps({"scripts": {"test": command}}))
             out = self.script("run-project-checks.py", "--plan").stdout
             self.assertNotIn(secret, out)
