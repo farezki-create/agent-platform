@@ -61,7 +61,7 @@ Audit de la logique SaaS d'une application : isolation entre clients, rôles et 
 
 ## Outils autorisés
 
-- Read, Grep, Glob, git en lecture.
+- `repo-read.py` (lecture, recherche, différences, historique), seul outil de lecture des relecteurs.
 
 ## Contraintes
 

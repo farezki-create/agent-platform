@@ -22,7 +22,7 @@ persistés par l'agent principal (commande `/review`) ou par la CI, puis
 validés par le Quality Gate déterministe.
 
 1. **Périmètre.** Utilise le SHA et la base transmis par l'appelant. À défaut :
-   `git rev-parse HEAD` et `git merge-base HEAD origin/<branche par défaut>`.
+   `python3 agent-platform/scripts/repo-read.py commit HEAD --base origin/<branche par défaut>`.
    Des changements non commités sont signalés dans `limitations`.
 2. **Stack.** `python3 agent-platform/scripts/detect-stack.py` donne les
    commandes de lint, typecheck et tests du dépôt.

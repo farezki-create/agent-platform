@@ -182,7 +182,7 @@ Codes de sortie : PASS 0, FAIL 1, INCOMPLETE 2.
 
 | Niveau | Fichiers | Nature |
 |---|---|---|
-| Unitaires (mocks) | `test_routing.py`, `test_quality_gate.py`, `test_guard_readonly.py`, `test_static_analysis.py`, `test_schemas.py` | logique déterministe, rapports simulés |
+| Unitaires (mocks) | `test_routing.py`, `test_quality_gate.py`, `test_guard_readonly.py`, `test_repo_read.py`, `test_static_analysis.py`, `test_schemas.py` | logique déterministe, rapports simulés |
 | Génération / installation | `test_generation.py`, `test_install.py` | dépôts Git temporaires réels |
 | Pipeline CI de bout en bout | `test_pipeline.py` | vrais scripts + vrais dépôts Git + **faux exécutable `claude`** |
 | Plugin Claude Code | `test_plugin.py` | construction, chemins, plancher de politique, hook limité aux relecteurs, scripts du plugin sur un dépôt sans plateforme |

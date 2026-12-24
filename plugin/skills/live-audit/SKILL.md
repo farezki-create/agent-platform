@@ -56,7 +56,7 @@ Interprétation de preuves en lecture seule relevées sur une application en ser
 
 ## Outils autorisés
 
-- Read, Grep, Glob, git en lecture. Aucun accès réseau, aucune connexion.
+- `repo-read.py` (lecture, recherche, différences, historique), seul outil de lecture des relecteurs. Aucun accès réseau, aucune connexion.
 
 ## Contraintes
 

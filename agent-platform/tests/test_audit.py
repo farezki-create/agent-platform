@@ -415,6 +415,37 @@ class Scores(AuditRepo):
         self.assertEqual(len(list((self.dir / "reports/replaced").glob("code-reviewer--1--*.json"))), 1)
         self.audit()
         self.assertIn("a été remplacée", (self.dir / "audit.md").read_text())
+        self.assertIn("le rapport retenu a 0 constat(s)", (self.dir / "audit.md").read_text())
+        before = json.loads((self.dir / "audit.json").read_text())
+        audit_mod = aplib.load_script("audit-report")
+        digest = audit_mod.inputs_digest(self.dir, [])
+        next((self.dir / "reports/replaced").glob("*.json")).write_text("{}")
+        self.assertNotEqual(audit_mod.inputs_digest(self.dir, []), digest)
+        (self.dir / "reports/code-reviewer--1.json").write_text("{}")
+        self.audit()
+        self.assertIn("le rapport retenu n'est pas valide", (self.dir / "audit.md").read_text())
+        self.assertTrue(before)
+
+    def test_a_report_is_saved_without_the_secrets_it_quotes(self):
+        self.map()
+        bad = finding(id="CR-001", evidence=f"const url = '{FAKE_DB_URL}'")
+        p = self.save([report("code-reviewer", "FAIL", [bad], sha=self.sha)], "code-reviewer", "1")
+        self.assertEqual(p.returncode, 0, p.stderr)
+        self.assertIn("replaced", p.stdout)
+        saved = json.loads((self.dir / "reports/code-reviewer--1.json").read_text())
+        self.assertNotIn("hunter22", json.dumps(saved))
+        self.assertEqual((saved["commit_sha"], saved["findings"][0]["file"]), (self.sha, bad["file"]))
+
+    def test_a_domain_without_any_file_has_no_score(self):
+        m = self.map()
+        for lot in m["lots"]:
+            if lot["agent"] == "performance-reviewer":
+                lot["files"] = []
+        m["lots"] = [x for x in m["lots"] if x["agent"] != "performance-reviewer" or x["index"] == 1]
+        (self.dir / "app-map.json").write_text(json.dumps(m))
+        self.deliver(m)
+        perf = next(d for d in self.audit()["domains"] if d["lead"] == "performance-reviewer")
+        self.assertEqual((perf["status"], perf["score"]), ("NOT_APPLICABLE", None))
 
     def test_report_of_another_lot_is_invalid(self):
         self.deliver(self.map())
@@ -606,6 +637,27 @@ class HostileRepository(AuditRepo):
         for _, names in seen.values():
             self.assertNotIn("MY_TOKEN", names)
         self.assertTrue(any("not run" in x for x in rep["limitations"]))
+
+    def test_a_trusted_branch_does_not_get_the_tokens_of_the_session_either(self):
+        self.repo.write("a.sql", "select 1;\n")
+        base = self.sha
+        self.repo.commit("sql")
+        log = self.repo.path / "seen"
+        with fake_tools(sqlfluff=f"import json, os\nopen({str(log)!r}, 'w').write(json.dumps(list(os.environ)))\n") as env:
+            self.script("run-static-analysis.py", "--base", base, "--head", "HEAD", "--trust-config", env={**env, "MY_TOKEN": "x"})
+        self.assertNotIn("MY_TOKEN", json.loads(log.read_text()))
+
+    def test_what_nobody_scanned_is_not_readable(self):
+        self.repo.write("public/logo.svg", f"<svg><!-- {FAKE_KEY} --></svg>\n")
+        self.repo.write("public/ok.svg", "<svg></svg>\n")
+        self.repo.write("src/huge.ts", "// x\n" * 1_100_000)
+        self.repo.commit("assets")
+        rows = {e["path"]: e for e in self.map()["excluded"]}
+        self.assertTrue(rows["public/logo.svg"]["withheld"])
+        self.assertTrue(rows["src/huge.ts"]["unscanned"])
+        self.assertNotIn("unscanned", rows["public/ok.svg"])
+        read = [self.script("repo-read.py", "read", f).returncode for f in ("public/logo.svg", "src/huge.ts", "public/ok.svg")]
+        self.assertEqual(read, [3, 3, 0])
 
     def test_file_names_are_never_options(self):
         self.repo.write("--config=evil.sql", "x\n")
@@ -905,7 +957,7 @@ class HostileRepository(AuditRepo):
         value = "Zq81" + "hdkw0"
         for sql in (f"((current_setting('request.headers'::text, true))::json ->> 'x-api-key'::text) = '{value}'::text",
                     f"(h ->> 'x-secret-token'::text) = '{value}'", f"'{value}' = current_setting('app.webhook_secret'::text)",
-                    f"(share_token)::text <> '{value}'::text", f"token = ANY (ARRAY['a'::text, '{value}'::text])"):
+                    f"(share_token)::text <> '{value}'::text", f"crypt(x, '{value}') = y", f"digest(x || '{value}'::text, 'sha256') = y", f"token = ANY (ARRAY['a'::text, '{value}'::text])"):
             self.assertNotIn(value, live_mod.clean_policy(sql, [], {}))
         self.assertIn("'x-api-key'", live_mod.clean_policy("(h ->> 'x-api-key') = 'v'", [], {}))
         self.assertEqual(live_mod.clean_policy("status = 'open'", [], {}), "status = 'open'")
@@ -1162,6 +1214,8 @@ class LiveEvidence(unittest.TestCase):
         jwt = "eyJ" + "hbGciOiJIUzI1NiJ9" + ".eyJzdWIiOiIxMjM0NTYifQ" + ".abcDEF123"
         self.put("supabase-logs-auth", {"id": "supabase-logs-auth", "result": [f"login failed jean@exemple.fr 81.2.3.4 {jwt}"]})
         self.validate()
+        self.assertEqual(json.loads((self.dir / "live-cleaned.json").read_text()),
+                         {p.name: aplib.sha256_file(p) for p in (self.dir / "live").iterdir()})
         text = (self.dir / "live/supabase-logs-auth.json").read_text()
         for leaked in ("jean@exemple.fr", "81.2.3.4", jwt):
             self.assertNotIn(leaked, text)

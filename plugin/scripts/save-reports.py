@@ -27,6 +27,7 @@ import aplib  # noqa: E402
 
 AGENT_RX = re.compile(r"^[a-z0-9]+(-[a-z0-9]+)*$")
 RESERVED = {"impact", "quality-gate"}
+TEXTS = {"title", "evidence", "impact", "recommendation", "summary", "details", "limitations"}
 
 
 def extract_json(text: str):
@@ -67,6 +68,17 @@ def lot_refusal(reports: list, agent: str, lot: int, directory: Path, schema: di
     return None
 
 
+def hide_secrets(report, patterns: list) -> int:
+    """Replace, in the texts of a report, what looks like a secret or personal data. Number of replacements."""
+    counts: dict[str, int] = {}
+    if isinstance(report, dict):
+        for where in [report, *(f for k in ("findings", "checks_executed") for f in (report.get(k) or [])
+                                if isinstance(report.get(k), list) and isinstance(f, dict))]:
+            for field in TEXTS & set(where):
+                where[field] = aplib.scrub(where[field], patterns, counts)
+    return sum(counts.values())
+
+
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--dir", type=Path, default=Path(".agent-reports"))
@@ -99,7 +111,9 @@ def main(argv=None) -> int:
         if len(set(map(str, names))) != len(names):
             print("refused: two reports of the same agent in one answer", file=sys.stderr)
             return 1
+        patterns = aplib.scrub_patterns(aplib.load_yaml(aplib.PLATFORM_DIR / "policies" / "security-policy.yaml"))
         for rep in reports:
+            hidden = hide_secrets(rep, patterns)
             agent = rep.get("agent") if isinstance(rep, dict) else None
             if not isinstance(agent, str) or not AGENT_RX.match(agent) or agent in RESERVED:
                 print(f"refused report with invalid agent name: {agent!r}", file=sys.stderr)
@@ -110,7 +124,7 @@ def main(argv=None) -> int:
                 aplib.write_output(args.dir / "replaced" / f"{agent}--{args.lot}--{kept + 1}.json",
                                    (args.dir / name).read_text(encoding="utf-8", errors="replace"))
             aplib.write_output(args.dir / name, aplib.dump_json(rep))
-            print(f"saved {args.dir / name}")
+            print(f"saved {args.dir / name}" + (f" ({hidden} value(s) that look like a secret or personal data replaced)" if hidden else ""))
 
     rc = 0
     for path in sorted(args.dir.glob("*.json")):

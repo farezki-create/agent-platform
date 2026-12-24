@@ -240,9 +240,9 @@ def evaluate(audit_dir: Path, app_map: dict, policy: dict, review_policy: dict, 
             n = f"{len(json.loads(path.read_text(encoding='utf-8'))['findings'])} constat(s)"
         except (OSError, ValueError, KeyError, TypeError):
             n = "illisible"
-        now = next((len(d["findings"]) for lot, d in valid if lot == f"{agent}#{rest.split('--')[0]}"), 0)
+        now = next((f"a {len(d['findings'])} constat(s)" for lot, d in valid if lot == f"{agent}#{rest.split('--')[0]}"), "n'est pas valide")
         limitations.append({"source": "save-reports", "text": f"lot {agent}#{rest.split('--')[0]} : une réponse ({n}) a été remplacée ; "
-                            f"le rapport retenu a {now} constat(s). L'ancienne est dans reports/replaced/{path.name}."})
+                            f"le rapport retenu {now}. L'ancienne est dans reports/replaced/{path.name}."})
 
     # ---------------- deterministic reports --------------------------------
     checks_out: list[dict] = []
@@ -354,7 +354,7 @@ def evaluate(audit_dir: Path, app_map: dict, policy: dict, review_policy: dict, 
         beyond = len(app_map.get("unassigned", {}).get(cfg["lead"], []))
         given = sum(lot["files"] for lot in lead_lots) + beyond
         coverage = round(100 * sum(lot["files_read"] for lot in lead_lots) / given, 1) if given else None
-        if cfg["lead"] not in app_map["required_agents"]:
+        if cfg["lead"] not in app_map["required_agents"] or not given:  # nothing to read is not a perfect score
             status = "PARTIAL" if own else "NOT_APPLICABLE"
         elif lead_lots and not beyond and all(lot["state"] == "OK" for lot in lead_lots):
             status = "ASSESSED"
@@ -674,7 +674,8 @@ def latest_history(history: Path, current_name: str, ignored: set[str] = frozens
 
 def inputs_digest(audit_dir: Path, extra: list[Path]) -> str:
     h = hashlib.sha256()
-    paths = [audit_dir / "app-map.json", audit_dir / "duplicates.json"] + sorted((audit_dir / "reports").glob("*.json")) + extra
+    paths = [audit_dir / "app-map.json", audit_dir / "duplicates.json"] + sorted((audit_dir / "reports").glob("*.json"))
+    paths += sorted((audit_dir / "reports" / "replaced").glob("*.json")) + extra
     for p in paths:
         if p.exists():
             h.update(p.name.encode())
@@ -683,7 +684,7 @@ def inputs_digest(audit_dir: Path, extra: list[Path]) -> str:
 
 
 def main(argv=None) -> int:
-    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap = argparse.ArgumentParser(allow_abbrev=False, description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--root", type=Path, default=None)
     ap.add_argument("--dir", type=Path, default=Path(".agent-reports/audit"), help="audit directory")
     ap.add_argument("--out", type=Path, help="audit JSON (default: <dir>/audit.json)")

@@ -22,6 +22,7 @@ import argparse
 import concurrent.futures as cf
 import json
 import os
+import shlex
 import shutil
 import subprocess
 import sys
@@ -30,9 +31,8 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import aplib  # noqa: E402
 
-CLAUDE_ALLOWED = ("Read,Grep,Glob,Bash(git diff:*),Bash(git log:*),Bash(git show:*),"
-                  "Bash(git blame:*),Bash(git ls-files:*),Bash(git rev-parse:*)")
-CLAUDE_DENIED = "Write,Edit,MultiEdit,NotebookEdit,WebFetch,WebSearch,Agent"
+CLAUDE_ALLOWED = "Bash(python3 agent-platform/scripts/repo-read.py:*)"
+CLAUDE_DENIED = "Read,Grep,Glob,Write,Edit,MultiEdit,NotebookEdit,WebFetch,WebSearch,Agent"
 
 
 def agent_instructions(root: Path, agent_id: str) -> str:
@@ -52,7 +52,7 @@ def build_prompt(root: Path, agent_id: str, base: str, sha: str, impact: dict) -
 
 - Tu es l'agent `{agent_id}`. Tu ne délègues pas : chaque relecteur requis est
   lancé séparément par la CI ({', '.join(impact['required_agents'])}).
-- Périmètre : `git diff {base}...{sha}` (commit analysé `{sha}`).
+- Périmètre : `python3 agent-platform/scripts/repo-read.py diff {base} {sha}` (commit analysé `{sha}`).
 - Résultats déterministes disponibles : `.agent-reports/static-analysis.json`, `.agent-reports/impact.json`.
 - Fichiers modifiés :
 {files}
@@ -69,6 +69,10 @@ def run_claude(root: Path, prompt: str, schema_text: str, timeout: int, log: Pat
         helptext = subprocess.run(["claude", "--help"], capture_output=True, text=True, timeout=60).stdout
     except (OSError, subprocess.TimeoutExpired):
         helptext = ""
+    if "--settings" in helptext:  # the same guard as for the sub-agents
+        guard = f"{shlex.quote(sys.executable)} {shlex.quote(str(root / 'agent-platform/scripts/guard-readonly.py'))} --profile reviewer"
+        cmd += ["--settings", json.dumps({"hooks": {"PreToolUse": [
+            {"matcher": "*", "hooks": [{"type": "command", "command": guard, "timeout": 60}]}]}})]
     if "--json-schema" in helptext:
         cmd += ["--json-schema", schema_text]
     p = subprocess.run(cmd, cwd=root, capture_output=True, text=True, timeout=timeout)

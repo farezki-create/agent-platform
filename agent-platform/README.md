@@ -18,7 +18,7 @@ agent-platform/
 | Script | Rôle |
 |---|---|
 | `detect-impact.py` | routage déterministe des relecteurs à partir du diff |
-| `run-static-analysis.py` | `secret-scan` obligatoire + Gitleaks / Semgrep / Trivy / SQLFluff / Squawk / TFLint / Checkov si installés |
+| `run-static-analysis.py` | `secret-scan` obligatoire + Gitleaks / Semgrep / Trivy / Squawk si installés ; SQLFluff / TFLint / Checkov seulement avec `--trust-config` |
 | `save-reports.py` | extraction et validation des rapports JSON des agents |
 | `quality-gate.py` | verdict PASS / FAIL / INCOMPLETE (codes 0 / 1 / 2) |
 | `run-review.py` | pipeline CI : impact → statique → relecteurs en parallèle (CLI) → gate |
@@ -30,7 +30,8 @@ agent-platform/
 | `generate-agents.py` | génère les configurations des 5 harnais, commandes et catalogues |
 | `sync-skills.py` | miroir `.agents/skills` → `.claude/skills` |
 | `validate-agents.py` | cohérence du registre, des politiques, des skills, lecture seule, dérive |
-| `guard-readonly.py` | hook `PreToolUse` (Claude Code) : liste blanche shell |
+| `repo-read.py` | seul outil de lecture des relecteurs : fichiers, recherche, différences, historique, sans les secrets |
+| `guard-readonly.py` | hook `PreToolUse` (Claude Code) : les relecteurs ne lancent que `repo-read.py` et les scripts permis |
 | `detect-stack.py` | détection de la pile technique d'un dépôt |
 | `install.py` | installation / mise à jour dans un autre dépôt (dry-run par défaut) |
 | `build-plugin.py` | génère le plugin Claude Code `plugin/` et `.claude-plugin/marketplace.json` |

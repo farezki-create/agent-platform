@@ -5,6 +5,7 @@ model behaviour (see docs/agent-platform/architecture.md, "Tests")."""
 import json
 import os
 import stat
+import subprocess
 import tempfile
 import unittest
 from pathlib import Path
@@ -15,7 +16,7 @@ FAKE_CLAUDE = r'''#!/usr/bin/env python3
 import json, os, re, sys
 args = sys.argv[1:]
 if "--help" in args:
-    print("usage: claude -p ..."); sys.exit(0)
+    print("usage: claude -p ... --settings <json>"); sys.exit(0)
 prompt = args[args.index("-p") + 1]
 agent = re.search(r"Tu es l'agent `([a-z-]+)`", prompt).group(1)
 sha = re.search(r'"commit_sha": "([0-9a-f]+)"', prompt).group(1)
@@ -77,7 +78,14 @@ class Pipeline(unittest.TestCase):
         self.assertEqual(called, ["code-reviewer", "postgresql-code-review", "security-reviewer"])
         for line in self.log.read_text().splitlines():
             args = json.loads(line)["args"]
-            self.assertIn("Write,Edit,MultiEdit,NotebookEdit,WebFetch,WebSearch,Agent", args)
+            self.assertIn("Read,Grep,Glob,Write,Edit,MultiEdit,NotebookEdit,WebFetch,WebSearch,Agent", args)
+            self.assertIn("Bash(python3 agent-platform/scripts/repo-read.py:*)", args)
+            hook = json.loads(args[args.index("--settings") + 1])["hooks"]["PreToolUse"][0]
+            self.assertEqual(hook["matcher"], "*")
+            for command, code in (("git push", 2), ("python3 agent-platform/scripts/repo-read.py files", 0)):
+                p = subprocess.run(hook["hooks"][0]["command"], shell=True, text=True, capture_output=True, cwd=self.repo.path,
+                                   input=json.dumps({"tool_name": "Bash", "tool_input": {"command": command}}))
+                self.assertEqual(p.returncode, code, p.stderr)
             self.assertIn("dontAsk", args)
 
     def test_blocking_vulnerability_fails(self):

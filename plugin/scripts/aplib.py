@@ -817,6 +817,14 @@ def scrub(value, patterns: list[tuple], counts: dict[str, int] | None = None):
     return value
 
 
+def permission_profile(policy: dict, name: str) -> dict:
+    """A profile of the permissions policy with what it inherits (scripts are added)."""
+    prof = policy["profiles"][name]
+    base = policy["profiles"][prof["inherits"]] if "inherits" in prof else {}
+    return {**base, **{k: v for k, v in prof.items() if k != "inherits"},
+            "scripts": {**(base.get("scripts") or {}), **(prof.get("scripts") or {})}}
+
+
 def load_script(name: str):
     """Import a sibling script whose file name contains hyphens."""
     import importlib.util

@@ -33,7 +33,7 @@ Revue de code générale d'un diff, d'une branche ou d'une PR : bugs, régressio
 ## Instructions opérationnelles
 
 1. Adapter au dépôt : `python3 agent-platform/scripts/detect-stack.py --markdown` (gestionnaire de paquets, commandes de lint/typecheck/tests, base de données, infrastructure, règles agentiques existantes).
-2. Lis `git diff --stat <BASE>...<SHA>` puis le diff complet ; ignore les commits de fusion de la base.
+2. Lis la liste des fichiers modifiés (`repo-read.py diff <BASE> <SHA> --names`, base = ancêtre commun) puis le diff complet ; ignore les commits de fusion de la base.
 3. Lis les règles du dépôt : `AGENTS.md` (racine et sous-dossiers concernés), `CLAUDE.md`, `.cursor/rules/`.
 4. Pour chaque fichier modifié, lis le contexte nécessaire (appelants, types, tests associés) ; pas d'exploration gratuite.
 5. Contrôle la logique : conditions inversées, `null`/`undefined`, erreurs avalées, promesses non attendues, états React incohérents, invalidations TanStack Query manquantes après mutation.
@@ -57,7 +57,7 @@ Revue de code générale d'un diff, d'une branche ou d'une PR : bugs, régressio
 
 ## Outils autorisés
 
-- Lecture : Read, Grep, Glob, `git diff`, `git log`, `git show`, `git blame`.
+- `repo-read.py` (lecture, recherche, différences, historique), seul outil de lecture des relecteurs.
 - Scripts : `detect-stack.py`, `detect-impact.py` (lecture seule) ; résultats de `run-static-analysis.py` dans `static-analysis.json`.
 - Lint/typecheck/tests du dépôt uniquement en CI ou si l'appelant l'autorise (ils peuvent écrire des caches).
 

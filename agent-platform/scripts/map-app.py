@@ -259,6 +259,8 @@ def scan(root: Path, policy: dict, ai_globs: list[str] | None = None,
     files, excluded = [], []
     docs: list[dict] = []
 
+    unscanned: set[str] = set()
+
     def exclude(rel: str, reason: str, source: bool = False, withheld: bool = False) -> None:
         excluded.append({"path": rel, "reason": reason, **({"unread_source": True} if source else {}),
                          **({"withheld": True} if withheld else {})})
@@ -291,7 +293,9 @@ def scan(root: Path, policy: dict, ai_globs: list[str] | None = None,
         if has_private_key(path):
             exclude(rel, "holds a private key: only the secret scan reads it", given, withheld=True)
             continue
-        text = None if kind == "asset" or size > MAX_SCANNED else read_text(path)
+        text = None if size > MAX_SCANNED else read_text(path)
+        if text is None or not secrets:  # repo-read.py does not open it: nobody looked for a secret
+            unscanned.add(rel)
         lines = secrets.lines(rel, text) if text is not None and secrets else []
         if lines and accepted is not None and rel in accepted:
             accepted[rel] = True
@@ -324,6 +328,8 @@ def scan(root: Path, policy: dict, ai_globs: list[str] | None = None,
         else:
             exclude(d["path"], "documentation (inventoried, not reviewed as code)")
     for e in excluded:
+        if e["path"] in unscanned:
+            e["unscanned"] = True
         if e.get("withheld") and e["path"].rsplit("/", 1)[-1] in named:
             e["unread_source"] = True
     return sorted(files, key=lambda f: f["path"]), sorted(excluded, key=lambda e: e["path"])
@@ -710,7 +716,7 @@ def build(root: Path, live: bool = False, commit: str | None = None, include_dat
 
 
 # What one audit leaves and the next one must not read. The history stays.
-STALE = ["reports", "live", "lots", "app-map.json", "duplicates.json", "envelope.json", "closed"]
+STALE = ["reports", "live", "lots", "app-map.json", "duplicates.json", "envelope.json", "closed", "live-cleaned.json"]
 
 
 def reset(directory: Path, root: Path) -> None:
@@ -726,7 +732,7 @@ def reset(directory: Path, root: Path) -> None:
 
 
 def close(directory: Path, root: Path) -> None:
-    """The audit is over: what it withheld no longer limits the next reviews (guard-readonly.py)."""
+    """The audit is over: what it withheld no longer limits the next reviews (repo-read.py)."""
     aplib.write_output(directory / "closed", "audit over\n", root)
 
 

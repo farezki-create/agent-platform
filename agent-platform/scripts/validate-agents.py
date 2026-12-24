@@ -18,19 +18,10 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import aplib  # noqa: E402
 
 ID_RX = re.compile(r"^[a-z0-9]+(-[a-z0-9]+)*$")
-# Options that must not enter the closed list of the read-only guard.
-NEVER_ALLOWED = {"--output", "--ext-diff", "--textconv", "--no-index", "--open-files-in-pager", "--pre", "--hostname-bin", "--file",
-                 "--from-file", "--files0-from", "--contents", "--compress-program", "--search-zip", "--rawfile", "--slurpfile",
-                 "--out", "--markdown-out", "--changes-json", "-delete", "-exec", "-execdir", "-ok", "-okdir", "-fprint", "-fprint0",
-                 "-fprintf", "-fls", "-O", "--null", "--null-data", "--follow", "--today"}
-_CHOOSES_FILES = {"-S", "-G", "-C", "-L", "-R", "-a", "--text", "--relative", "--color", "-c", "--cc", "-m"}
-NEVER_ALLOWED_FOR = {"sort": {"-o", "-T"}, "grep": {"-f", "-z", "-Z", "--color", "--colour", "-R", "--dereference-recursive", "-y"},
-                     "git grep": {"-f", "-z", "--color"}, "ls": {"-L", "--dereference"},
-                     "rg": {"-f", "-z", "-L", "--passthru", "-p", "--pretty", "-0", "--color", "-u", "-.", "--hidden", "--unrestricted", "--no-ignore"},
-                     "jq": {"-f", "-L"}, "git status": {"-v"}, "tail": {"-f", "-F"},
-                     "git diff": _CHOOSES_FILES | {"--diff-filter"},
-                     "git log": _CHOOSES_FILES | {"-p", "-u", "--patch", "-U", "--unified", "-W", "--function-context", "--word-diff", "--color-words"},
-                     "git show": _CHOOSES_FILES | {"--diff-filter", "--all", "--branches", "--tags", "--remotes"}}
+# Scripts a reviewer may start (they write nothing in the repository), and options never open to it.
+READ_ONLY_SCRIPTS = {"repo-read.py", "detect-stack.py", "detect-impact.py"}
+NEVER_ALLOWED = {"--root", "--out", "--changes-json", "--today", "--output"}
+FILE_TOOLS = {"Read", "Grep", "Glob", "LS", "Bash", "Write", "Edit", "MultiEdit", "NotebookEdit", "WebFetch", "WebSearch", "Agent", "Task"}
 MANDATORY = {"code-reviewer", "security-reviewer"}
 MODES = {"review", "audit"}
 
@@ -122,18 +113,18 @@ def check_policies(root: Path, reg: dict, r: Report) -> None:
     rev = perms["profiles"]["reviewer"]
     if rev.get("file_writes") != "deny":
         r.err("permissions-policy: reviewer profile must deny file writes")
-    for needed in ("git push*", "git commit*", "terraform apply*", "terraform destroy*"):
-        if needed not in rev.get("shell_deny", []):
-            r.err(f"permissions-policy: reviewer shell_deny must contain '{needed}'")
-    # the closed list of the guard and the patterns of the other harnesses name the same commands
-    options = rev.get("shell_options") or {}
-    allowed = {c.rstrip("*").strip() for c in rev.get("shell_allow", [])}
-    if set(options) != allowed:
-        r.err(f"permissions-policy: shell_options and shell_allow differ: {sorted(set(options) ^ allowed)}")
-    for command, spec in options.items():
-        listed = {o.split("=")[0].rstrip("?") for o in str((spec or {}).get("options", "")).split()}
-        if bad := listed & (NEVER_ALLOWED | NEVER_ALLOWED_FOR.get(command, set())):
-            r.err(f"permissions-policy: {command}: {sorted(bad)} writes a file, runs a program or reads an unnamed file")
+    scripts = {name: set(prof.get("scripts") or {}) for name, prof in perms["profiles"].items()}
+    if "repo-read.py" not in scripts["reviewer"] or scripts["reviewer"] - READ_ONLY_SCRIPTS:
+        r.err(f"permissions-policy: reviewer scripts must include repo-read.py and stay in {sorted(READ_ONLY_SCRIPTS)}")
+    if scripts.get("orchestrator", set()) - READ_ONLY_SCRIPTS - {"quality-gate.py"}:
+        r.err("permissions-policy: orchestrator may only add quality-gate.py")
+    for name, prof in perms["profiles"].items():
+        if set(prof.get("other_tools") or []) & FILE_TOOLS:
+            r.err(f"permissions-policy: {name}: other_tools must not read, write, run or fetch anything")
+        for script, options in (prof.get("scripts") or {}).items():
+            banned = NEVER_ALLOWED | ({"--markdown"} if script == "quality-gate.py" else set())
+            if bad := {o.rstrip("=") for o in str(options or "").split()} & banned:
+                r.err(f"permissions-policy: {script}: {sorted(bad)} writes a file or reads another repository")
 
 
 def check_audit_policy(root: Path, reg: dict, r: Report) -> None:
@@ -250,8 +241,8 @@ def check_readonly(root: Path, reg: dict, r: Report) -> None:
             fm, _ = aplib.split_frontmatter(f.read_text(encoding="utf-8"))
             tools = str((fm or {}).get("tools", ""))
             dis = str((fm or {}).get("disallowedTools", ""))
-            if any(t in tools.split(", ") for t in ("Write", "Edit", "MultiEdit", "NotebookEdit")) or "Write" not in dis:
-                r.err(f"{f.relative_to(root)}: review agent must not have write tools")
+            if set(tools.split(", ")) - {"Bash", "Agent"} or "Write" not in dis:
+                r.err(f"{f.relative_to(root)}: a review agent only has the shell, for repo-read.py (and Agent to delegate)")
             if "guard-readonly.py" not in json.dumps(fm.get("hooks", {})):
                 r.err(f"{f.relative_to(root)}: PreToolUse guard hook missing")
         f = root / ".github" / "agents" / f"{aid}.agent.md"

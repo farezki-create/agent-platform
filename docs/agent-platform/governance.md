@@ -4,7 +4,7 @@
 
 | Rôle | Peut | Ne peut pas |
 |---|---|---|
-| Agents de revue (Tier 4 et 5) | lire, rechercher, lancer des commandes d'analyse en lecture seule, produire un rapport JSON | écrire, corriger, committer, pousser, déployer, accéder au réseau ou à la production, désactiver un contrôle |
+| Agents de revue (Tier 4 et 5) | lire et rechercher avec `repo-read.py`, produire un rapport JSON | écrire, corriger, committer, pousser, déployer, accéder au réseau ou à la production, désactiver un contrôle |
 | Agent principal (`/review`) | orchestrer, enregistrer les rapports **tels quels**, lancer les scripts déterministes | modifier le code analysé, éditer un rapport, changer un verdict |
 | Agents de développement | implémenter des corrections (hors workflow de revue) | approuver leurs propres exceptions |
 | Scripts déterministes | router, valider, décider du verdict | — (pas de LLM ; pas de réseau, sauf `run-static-analysis.py` si Semgrep ou Trivy est installé (règles et base de vulnérabilités), `run-deps-audit.py` (`npm audit` envoie les noms et versions des paquets au registre npm) et `live-evidence.py --probe`, lancés par l'agent principal seulement) |
@@ -29,40 +29,44 @@ Claude Code) : ni le nettoyage ni `--purge` n'y touchent, supprimez-la vous-mêm
 Claude Code, le garde-fou refuse aux relecteurs les sorties enregistrées par l'outil. Le script ne sait pas quel fournisseur de modèle les
 lit ni dans quel pays : c'est à vous de le vérifier avant de lancer `live`.
 
-**Vos accords** : `--trusted-by-user`, `--include-data`, `--include-flagged` et
-`--trust-config` sont écrits par l'agent principal d'après votre réponse ; les scripts ne
+**Vos accords** : `--trusted-by-user`, `--include-data`, `--include-flagged`,
+`--trust-config`, `--repository-exceptions`, `--allow-private`, `--registry` et le fichier
+`live/target.json` sont écrits par l'agent principal d'après votre réponse ; les scripts ne
 peuvent pas la vérifier. Avec le plugin Claude Code, un contrôle demande en plus votre
-confirmation quand une commande contient l'une de ces options. Ailleurs, gardez les
-demandes d'autorisation actives.
+confirmation dans ces cas. Ailleurs, gardez les demandes d'autorisation actives.
 
-**Outils des relecteurs** : lecture seule (git, recherche, `jq`). Les analyseurs
-(Semgrep, Trivy, SQLFluff, Checkov…) chargent la configuration du dépôt analysé ou
-vont sur le réseau : l'agent principal les lance avec `run-static-analysis.py`, les
-relecteurs lisent son rapport. SQLFluff, TFLint et Checkov, dont la configuration peut
-désigner du code à exécuter, ne tournent qu'avec `--trust-config`, si vous faites
-confiance à la branche. `guard-readonly.py` fonctionne par liste fermée :
-une commande passe seulement si elle est faite de mots simples (ni variable, ni `~`,
-ni substitution) et si chacune de ses options figure dans `shell_options`
-(`permissions-policy.yaml`). Il refuse aussi les fichiers hors du dépôt, les `.env`,
-clés et données retenues, et les connecteurs MCP. Pour une recherche, un `git diff` ou un
-`git show`, il fait d'abord la liste des fichiers concernés ; s'il ne peut pas la lire avec
-certitude, il refuse. Ce qu'il ne peut pas prévoir est refusé d'office : patch dans
-`git log`, recherche dans l'historique (`-S`, `-G`), jokers sur un nom caché (`.e*`),
-fichiers cachés ou ignorés dans `rg`, filtres de Grep autres que `*.ts` ou `*.{ts,md}`.
-Pour l'historique : `git log --oneline -- <chemin>`, puis `git show <commit> -- <chemin>`. Pendant un audit,
-un fichier inconnu de la cartographie (ignoré ou non suivi par git) est refusé, comme le
-contenu des autres versions des fichiers (`git show`, `git diff`, recherche dans un
-commit) : personne n'y a cherché de secret. Si le dépôt a changé de commit depuis la
-cartographie, un fichier est jugé d'après son nom. Les preuves de `live` sont refusées
-tant qu'elles ne sont pas nettoyées. Ces restrictions durent jusqu'au rapport de l'audit, ou jusqu'à
-`map-app.py --close` s'il a été interrompu. Un paramètre d'outil inconnu (par exemple
-l'envoi vers une autre machine) est refusé. Une commande inoffensive peut donc être refusée : le relecteur la réécrit.
-Limites : une valeur recopiée dans un fichier au nom ordinaire n'est pas reconnue, et
-les recherches qui n'affichent que des noms ou des comptes (`-l`, `-c`, mode par défaut
-de Grep) lisent aussi les fichiers retenus : en les répétant, on peut en deviner une
-valeur courte, caractère par caractère. Il suppose que `git` et `rg` du shell sont ceux
-du système, pas des alias. Il
-ne remplace pas le retrait des secrets du dépôt.
+**Outils des relecteurs** : un seul, `repo-read.py` (lire, chercher, lister, comparer,
+historique). Il ouvre lui-même les fichiers, donc rien n'est à deviner :
+
+- il lit ce que Git connaît, `.agent-reports` et les documents de la plateforme ; ni les
+  fichiers ignorés, ni les liens symboliques, ni ce qui est hors du dépôt ;
+- il nomme les `.env`, clés et fichiers d'identifiants sans les ouvrir, dans tous les commits ;
+- pendant un audit, il lit seulement les fichiers que la cartographie a contrôlés, et pas
+  leurs autres versions : personne n'y a cherché de secret. Si le dépôt a changé de commit
+  depuis, il ne lit plus rien. Les preuves de `live` attendent leur nettoyage. Cela dure
+  jusqu'au rapport de l'audit, ou jusqu'à `map-app.py --close` s'il a été interrompu ;
+- il remplace par `<masked>` les valeurs qui ressemblent à un secret, avant la recherche.
+
+`guard-readonly.py` (Claude Code) refuse aux relecteurs tout autre outil et toute commande
+qui n'est pas `python3 <plateforme>/scripts/<script permis>` suivie de mots simples ou
+entre apostrophes. Scripts et options : `scripts` dans `permissions-policy.yaml`.
+
+Limites : seules des formes connues de secret sont masquées ; une donnée réelle dans un
+fichier au nom ordinaire est lue. Les relecteurs ne lisent pas les fichiers binaires ni ceux de
+plus de 5 Mo. Hors Claude Code, rien n'empêche techniquement un relecteur d'utiliser un
+autre outil de lecture : c'est une consigne. Les scripts sont ceux du dépôt analysé quand la plateforme y
+est installée : une branche qui les modifie se relit avec le plugin.
+
+Les analyseurs (Semgrep, Trivy, Squawk…) chargent la configuration du dépôt analysé ou
+vont sur le réseau : l'agent principal les lance avec `run-static-analysis.py`, sans les
+jetons de la session, et les relecteurs lisent son rapport. SQLFluff, TFLint et Checkov,
+dont la configuration peut désigner du code à exécuter, ne tournent qu'avec
+`--trust-config`, si vous faites confiance à la branche : ni la CI ni `/review` ne les
+lancent. Cette option fait aussi appliquer par Gitleaks et Trivy les exceptions du dépôt.
+
+Les rapports des relecteurs sont enregistrés sans les valeurs qui ressemblent à un secret ou à
+une donnée personnelle ; ils peuvent encore citer un extrait des preuves, que `--purge` ne retire pas.
+
 Avec Codex, Cursor, Copilot ou OpenCode, les sous-agents peuvent hériter des
 connecteurs de la session : débranchez ceux de production après la collecte de
 `/audit live`, avant de lancer les relecteurs.
@@ -99,10 +103,10 @@ Source : `agent-platform/policies/permissions-policy.yaml`.
 | Harnais | Lecture seule imposée par | Shell | Délégation |
 |---|---|---|---|
 | Cursor | `readonly: true` (sous-agent) | restreint par le mode lecture seule de Cursor | `code-reviewer` uniquement |
-| Claude Code | `tools: Read, Grep, Glob, Bash` + `disallowedTools` + hook `PreToolUse` → `guard-readonly.py` (liste blanche, refus de `;`, `&&`, `>`, `$`… ; tube accepté entre commandes de la liste) | liste blanche | `Agent` donné à `code-reviewer` seulement |
+| Claude Code | `tools: Bash` + `disallowedTools` + hook `PreToolUse` → `guard-readonly.py` (scripts de lecture seulement) | liste blanche | `Agent` donné à `code-reviewer` seulement |
 | Codex | `--sandbox read-only` (CLI / config) ; instructions | sandbox | instructions |
-| GitHub Copilot | `tools: [read, search, execute]` (+ `agent`) | `execute` **n'est pas** en lecture seule : protection par instructions | `agent` pour `code-reviewer` |
-| OpenCode | `permissions` : refus global puis autorisations, `edit`/`webfetch`/`websearch` refusés, shell en liste blanche | liste blanche | `subagent` limité aux Tier 5 |
+| GitHub Copilot | `tools: [execute]` (+ `agent`) | `execute` **n'est pas** en lecture seule : protection par instructions | `agent` pour `code-reviewer` |
+| OpenCode | `permissions` : refus global, puis les seuls scripts de lecture | liste blanche | `subagent` limité aux Tier 5 |
 | CI (`run-review.py`) | `--permission-mode dontAsk` + `--allowedTools` + `--disallowedTools` / `--sandbox read-only` | liste blanche | aucune (processus isolés) |
 
 `.claude/settings.json` ajoute des garde-fous globaux : refus de

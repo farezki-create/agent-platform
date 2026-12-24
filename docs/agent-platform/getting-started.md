@@ -181,8 +181,8 @@ Comment lire le rapport :
 - Les fichiers de données (CSV, tableurs, PDF, journaux `.log`, bases locales, exports, `seed.sql`, gros JSON, `*.tfvars`), les `.env`,
   les clés privées et les fichiers d'identifiants ne sont pas attribués aux relecteurs. La commande les nomme ; les fichiers de données ne sont
   lus que si vous l'acceptez, les autres jamais.
-  Sous Claude Code, un garde-fou refuse aussi aux relecteurs de les ouvrir ou de
-  chercher dedans ; ailleurs, c'est une consigne. Ce tri se fait d'après le nom, le
+  `repo-read.py`, seul outil de lecture des relecteurs, refuse aussi de les ouvrir ou de
+  chercher dedans ; hors Claude Code, n'utiliser que lui est une consigne. Ce tri se fait d'après le nom, le
   dossier et la présence d'une clé privée ou d'un secret de forme connue : une donnée réelle dans un fichier au nom
   ordinaire (par exemple `tests/fixtures/liste.json`) est lue. La commande nomme les
   données de test transmises : vérifiez-les.

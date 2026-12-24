@@ -32,7 +32,7 @@ Revue PostgreSQL/Supabase : requêtes, index, N+1, transactions, verrous, contra
 ## Instructions opérationnelles
 
 1. Adapter au dépôt : `python3 agent-platform/scripts/detect-stack.py --markdown` (gestionnaire de paquets, commandes de lint/typecheck/tests, base de données, infrastructure, règles agentiques existantes).
-2. Reconstitue l'état du schéma concerné à partir des migrations existantes (Grep sur le nom de table).
+2. Reconstitue l'état du schéma concerné à partir des migrations existantes (`repo-read.py search` sur le nom de table).
 3. Migrations : vérifie l'ordre/horodatage, l'idempotence (`IF NOT EXISTS`), les verrous (`ALTER TABLE ... ADD COLUMN ... DEFAULT` volatil, `SET NOT NULL`, changement de type, `CREATE INDEX` sans `CONCURRENTLY` sur grosse table), la réécriture de table.
 4. Rétrocompatibilité : schéma expand/contract — le code déjà déployé doit fonctionner avant et après la migration ; pas de `DROP`/`RENAME` de colonne encore lue.
 5. Perte de données : `DROP`, `TRUNCATE`, `DELETE`/`UPDATE` sans `WHERE`, cast réducteur, contrainte ajoutée sans nettoyage préalable → HIGH/CRITICAL selon le volume.
@@ -62,8 +62,8 @@ Revue PostgreSQL/Supabase : requêtes, index, N+1, transactions, verrous, contra
 
 ## Outils autorisés
 
-- Résultats de SQLFluff et Squawk dans `static-analysis.json` (lancés par l'agent principal, jamais par le relecteur) ; pgTAP en lecture.
-- Read, Grep, Glob, `git diff/log/show`.
+- Résultats de Squawk, et de SQLFluff si l'utilisateur a choisi `--trust-config`, dans `static-analysis.json` (lancés par l'agent principal, jamais par le relecteur) ; pgTAP en lecture.
+- `repo-read.py` (lecture, recherche, différences, historique), seul outil de lecture des relecteurs.
 
 ## Contraintes
 

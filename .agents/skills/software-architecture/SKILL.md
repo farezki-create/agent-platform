@@ -44,7 +44,7 @@ Architecture logicielle : séparation des responsabilités, couches et dépendan
 
 ## Outils autorisés
 
-- Lecture du code, Grep sur les imports.
+- Lecture du code, recherche sur les imports.
 
 ## Contraintes
 

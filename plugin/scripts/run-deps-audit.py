@@ -117,7 +117,7 @@ def not_covered(root: Path, tracked: list[str]) -> list[str]:
 
 
 def main(argv=None) -> int:
-    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap = argparse.ArgumentParser(allow_abbrev=False, description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--root", type=Path, default=Path.cwd())
     ap.add_argument("--registry", default=REGISTRY, help="only a registry the USER asked for, never one read in the repository")
     ap.add_argument("--commit")

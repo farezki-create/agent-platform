@@ -128,17 +128,17 @@ def run_external(root: Path, changed: list[str], tmp: Path,
                  whole_repo: bool = False, trusted: bool = False) -> tuple[list[dict], list[dict], list[str]]:
     """External tools, when installed.
 
-    Unless `trusted` (--trust-config), the tools get a reduced environment and
-    not the configuration of the repository or of the reviewed branch; those
+    The tools get a reduced environment. Unless `trusted` (--trust-config), they do
+    not get the configuration of the repository or of the reviewed branch; those
     that would still load it (it can name code to run) are skipped.
     whole_repo (audit): every file, not only the changed ones.
     """
     findings, checks, limits = [], [], []
-    env = None if trusted else aplib.reduced_env()
+    env = aplib.reduced_env()  # never the tokens of the session, even on a trusted branch
     if not trusted:
-        for name in (".gitleaksignore", ".semgrepignore"):
+        for name in (".gitleaksignore", ".semgrepignore", ".squawk.toml"):
             if (root / name).exists():
-                limits.append(f"The repository has a {name}: the paths or results it lists may be missing here.")
+                limits.append(f"The repository has a {name}: the paths, rules or results it leaves out may be missing here.")
     sql = [f for f in changed if f.endswith(".sql") and (root / f).exists()]
     migrations = [f for f in sql if "/migrations/" in f]
     tf_dirs = sorted({str(Path(f).parent) for f in changed if f.endswith((".tf", ".tfvars")) and (root / f).exists()})
@@ -261,7 +261,7 @@ def run_external(root: Path, changed: list[str], tmp: Path,
             continue
         if not trusted and tool == "sqlfluff":  # comments of the .sql files are configuration too
             skipped(name, tool, not_trusted)
-            limits.append(f"{tool} not run: run it yourself on a repository you trust.")
+            limits.append(f"{tool} not run: it needs --trust-config (its configuration can name code to run).")
             continue
         if shutil.which(tool):
             p = _run(cmd + [_arg(f) for f in files], root, env)
@@ -275,7 +275,7 @@ def run_external(root: Path, changed: list[str], tmp: Path,
             continue
         if not trusted:
             skipped(name, tool, not_trusted)
-            limits.append(f"{tool} not run: run it yourself on a repository you trust.")
+            limits.append(f"{tool} not run: it needs --trust-config (its configuration can name code to run).")
             continue
         if not shutil.which(tool):
             skipped(name, tool, f"{tool} not installed")

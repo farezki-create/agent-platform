@@ -58,7 +58,7 @@ Audit de l'interface à partir du code : accessibilité WCAG 2.2 AA, états de c
 
 ## Outils autorisés
 
-- Read, Grep, Glob, git en lecture.
+- `repo-read.py` (lecture, recherche, différences, historique), seul outil de lecture des relecteurs.
 
 ## Contraintes
 

@@ -62,8 +62,8 @@ Revue Terraform et Infrastructure as Code (HCL, Dockerfile, compose, Kubernetes/
 
 ## Outils autorisés
 
-- Résultats de TFLint, Checkov et Trivy dans `static-analysis.json` (lancés par l'agent principal, jamais par le relecteur).
-- Read, Grep, Glob, git en lecture.
+- Résultats de Trivy, et de TFLint et Checkov si l'utilisateur a choisi `--trust-config`, dans `static-analysis.json` (lancés par l'agent principal, jamais par le relecteur).
+- `repo-read.py` (lecture, recherche, différences, historique), seul outil de lecture des relecteurs.
 
 ## Contraintes
 

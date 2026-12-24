@@ -59,7 +59,7 @@ Audit technique des données personnelles : inventaire, stockage, envoi à des p
 
 ## Outils autorisés
 
-- Read, Grep, Glob, git en lecture.
+- `repo-read.py` (lecture, recherche, différences, historique), seul outil de lecture des relecteurs.
 
 ## Contraintes
 

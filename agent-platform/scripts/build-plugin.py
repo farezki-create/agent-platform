@@ -34,14 +34,14 @@ PLUGIN_NAME = gen.PLUGIN_NAME
 MARKETPLACE_NAME = "agent-platform"
 # Runtime needed inside the plugin (no generators, no installer, no CI runner).
 RUNTIME_SCRIPTS = ["aplib.py", "audit-report.py", "detect-impact.py", "detect-stack.py", "guard-readonly.py",
-                   "live-evidence.py", "map-app.py", "quality-gate.py", "run-deps-audit.py", "run-project-checks.py",
+                   "live-evidence.py", "map-app.py", "quality-gate.py", "repo-read.py", "run-deps-audit.py", "run-project-checks.py",
                    "run-static-analysis.py", "save-reports.py"]
 RUNTIME_DATA = ["policies/review-policy.yaml", "policies/security-policy.yaml",
                 "policies/permissions-policy.yaml", "policies/exceptions.yaml", "policies/audit-policy.yaml",
                 "schemas/review-result.schema.json", "schemas/quality-gate.schema.json",
                 "schemas/audit-report.schema.json",
                 "registry/agents.yaml", "registry/skills.yaml"]
-GUARDED_TOOLS = "Bash|Read|Grep|Glob|Write|Edit|MultiEdit|NotebookEdit|WebFetch|WebSearch|mcp__.*"
+GUARDED_TOOLS = "*"  # a tool that this version does not know is refused to reviewers
 
 PLUGIN_MARK = (f"<!-- {aplib.GENERATED_MARKER} (build-plugin.py) — do not edit: edit the registry "
                "of the source repository, then run agent-platform/scripts/build-plugin.py -->")
@@ -75,11 +75,7 @@ def build_outputs(root: Path) -> dict[str, str]:
     skills_reg = aplib.load_yaml(paths["skills_registry"])
     repo_outputs = gen.build_outputs(root, ["claude"])  # fills gen.PENDING (descriptions)
     perms = aplib.load_yaml(paths["permissions_policy"])
-    profiles = {}
-    for name, prof in perms["profiles"].items():
-        merged = dict(perms["profiles"].get(prof.get("inherits"), {})) if prof.get("inherits") else {}
-        merged.update({k: v for k, v in prof.items() if k != "inherits"})
-        profiles[name] = merged
+    profiles = {name: aplib.permission_profile(perms, name) for name in perms["profiles"]}
     ctx = {"profiles": profiles, "forbidden": perms["forbidden_actions"],
            "model_profiles": reg["model_profiles"], "finding_required": gen.finding_required()}
     version = plugin_version(root)

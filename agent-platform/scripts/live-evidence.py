@@ -356,7 +356,7 @@ def without_values(sql: str) -> str:
 
 # A policy that speaks of a secret: every quoted value goes, except the names of a setting or of a JSON key.
 _POLICY_COLUMNS = ("qual", "with_check")
-_POLICY_SECRET = re.compile(r"password|passwd|secret|token|api[_-]?key|signature|hmac|webhook|request\.header|[\"']x-", re.I)
+_POLICY_SECRET = re.compile(r"password|passwd|secret|token|api[_-]?key|signature|hmac|crypt|digest|webhook|request\.header|[\"']x-", re.I)
 _POLICY_VALUE = re.compile(r"(?P<name>(?:->>?|#>>?|current_setting\()\s*)?[eE]?'(?:[^']|'')*'")
 
 
@@ -408,6 +408,9 @@ def confirmed_target(live_dir: Path, live: dict, max_bytes: int) -> dict | None:
     }
 
 
+CLEANED = "live-cleaned.json"  # digests of the cleaned files: repo-read.py opens nothing else in live/
+
+
 def check_audit_dir(audit_dir: Path) -> None:
     """Files are deleted in <dir>/live: only in the folder of an audit."""
     if ".agent-reports" not in audit_dir.resolve().parts:
@@ -422,6 +425,7 @@ def purge(audit_dir: Path) -> int:
     if live_dir.is_symlink() or not live_dir.is_dir():
         return 0
     n = sum(1 for p in live_dir.rglob("*") if not p.is_dir())
+    aplib.check_output_path(audit_dir / CLEANED).unlink(missing_ok=True)
     shutil.rmtree(live_dir)
     return n
 
@@ -561,6 +565,9 @@ def _validate(audit_dir: Path, policy: dict, security_policy: dict, commit: str 
         else:
             path.unlink()
             removed.append(path.name)
+    if live_dir.is_dir():
+        aplib.write_output(audit_dir / CLEANED, aplib.dump_json({n: aplib.sha256_file(live_dir / n) for n in sorted(keep)
+                                                                 if (live_dir / n).is_file()}))
     if removed:
         limitations.append(f"{len(removed)} fichier(s) supprimé(s) du dossier de preuves car non vérifiable(s) : "
                            + ", ".join(clean(n)[:80] for n in removed[:10]) + ".")
@@ -593,7 +600,7 @@ def _validate(audit_dir: Path, policy: dict, security_policy: dict, commit: str 
 
 
 def main(argv=None) -> int:
-    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap = argparse.ArgumentParser(allow_abbrev=False, description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--plan", action="store_true", help="print the operations allowed against a live application")
     ap.add_argument("--json", action="store_true", help="with --plan: machine-readable list")
     ap.add_argument("--sql", metavar="ID", help="print the exact SQL of one allowed query")
