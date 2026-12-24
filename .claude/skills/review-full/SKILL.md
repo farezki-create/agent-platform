@@ -23,6 +23,8 @@ et tu ne corriges aucune anomalie dans ce workflow.
    Signale les changements non commités : ils ne font pas partie de la revue.
 2. Prépare le dossier `.agent-reports/` (vide les anciens rapports de ce dossier
    uniquement ; il est ignoré par Git).
+   Si aucun `/audit` n'est en cours, lève les restrictions d'un audit interrompu :
+   `python3 agent-platform/scripts/map-app.py --close .agent-reports/audit`
 3. Impact (déterministe) :
    `python3 agent-platform/scripts/detect-impact.py --base <BASE> --head <SHA> --full --out .agent-reports/impact.json`
    Les relecteurs de `required_agents` sont **obligatoires**.

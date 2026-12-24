@@ -165,10 +165,10 @@ profiles:
       grep:
         numeric: true
         options: >-
-          -E -F -G -P -i -y -v -w -x -c -l -L -q -s -n -H -h -o -a -b -I -r -R -T -U -e= -m= -A= -B= -C=
+          -E -F -G -P -i -y -v -w -x -c -l -L -q -s -n -H -h -o -a -b -I -r -T -U -e= -m= -A= -B= -C=
           --extended-regexp --fixed-strings --basic-regexp --perl-regexp --ignore-case --invert-match --word-regexp --line-regexp
           --count --files-with-matches --files-without-match --quiet --silent --no-messages --line-number --with-filename --no-filename
-          --only-matching --text --byte-offset --recursive --dereference-recursive --regexp= --max-count=
+          --only-matching --text --byte-offset --recursive --regexp= --max-count=
           --after-context= --before-context= --context= --include= --exclude= --exclude-dir=
       rg:
         options: >-

@@ -60,6 +60,7 @@ AGENT_FILES = ["**/AGENTS.md", "**/CLAUDE.md", "**/GEMINI.md", "**/SKILL.md", ".
 LOADED_BY_AGENTS = ["**/AGENTS.md", "**/CLAUDE.md", "**/CLAUDE.local.md", "**/GEMINI.md", "**/.mcp.json", "**/.claude/**",
                     "**/.cursor/**", "**/.cursorrules", "**/.codex/**", "**/.opencode/**", "**/opencode.json*",
                     "**/.agents/skills/**", ".github/copilot-instructions.md", ".github/agents/**"]
+RX_FIXTURES = re.compile(r"(?i)(^|/)(__)?(fixtures?|mocks?|samples?|snapshots?|test[-_]?data)(__)?/")
 TEXT_EXT = {".md", ".mdx", ".mdc", ".txt"}
 DOC_GLOBS = ["docs/**", "**/docs/**", "LICENSE*", "CHANGELOG*", "**/CHANGELOG*"]
 
@@ -89,10 +90,11 @@ RX_NEXT_METHOD = re.compile(r"\bexport\s+(?:async\s+)?(?:function|const)\s+(GET|
 _ID = r'(?:"(?:[^"]|"")+"|\w+)'
 _NAME = rf"({_ID}(?:\s*\.\s*{_ID})?)"
 RX_NAME = re.compile(_NAME)
-RX_TABLE = re.compile(rf"(?i)\bcreate\s+table\s+(?:if\s+not\s+exists\s+)?{_NAME}")
+RX_TABLE = re.compile(rf"(?i)\bcreate\s+(?:unlogged\s+)?table\s+(?:if\s+not\s+exists\s+)?{_NAME}")
 RX_DROP_TABLE = re.compile(rf"(?i)\bdrop\s+table\s+(?:if\s+exists\s+)?({_NAME}(?:\s*,\s*{_NAME})*)")
 RX_RENAME = re.compile(rf"(?i)\balter\s+table\s+(?:if\s+exists\s+)?(?:only\s+)?{_NAME}\s+rename\s+to\s+({_ID})")
-RX_RLS = re.compile(rf"(?i)\balter\s+table\s+(?:if\s+exists\s+)?(?:only\s+)?{_NAME}\s+(enable|disable)\s+row\s+level\s+security")
+RX_SCHEMA = re.compile(rf"(?i)\balter\s+table\s+(?:if\s+exists\s+)?(?:only\s+)?{_NAME}\s+set\s+schema\s+({_ID})")
+RX_RLS = re.compile(rf"(?i)\balter\s+table\s+(?:if\s+exists\s+)?(?:only\s+)?{_NAME}\s(?:[^;]*?[\s,])??(enable|disable)\s+row\s+level\s+security")
 RX_POLICY = re.compile(rf"(?i)\b(create|drop)\s+policy\s+(?:if\s+exists\s+)?({_ID})\s+on\s+{_NAME}")
 RX_SECDEF = re.compile(r"(?i)\bsecurity\s+definer\b")
 RX_ENV = [re.compile(r"\bprocess\.env\.([A-Z][A-Z0-9_]{2,})"),
@@ -183,6 +185,32 @@ def read_text(path: Path) -> str | None:
         return data.decode("latin-1", errors="replace")
 
 
+MAX_SCANNED = 5_000_000
+
+
+def has_private_key(path: Path) -> bool:
+    """In any file, even binary or too large to be given to a reviewer."""
+    try:
+        data = path.read_bytes()
+    except OSError:
+        return False
+    return b"PRIVATE KEY" in data and bool(aplib.PEM_BODY.search(data.decode("latin-1")))
+
+
+class SecretPatterns:
+    """The secret scan of the platform (security-policy.yaml), to know the files before a model reads them."""
+
+    def __init__(self, policy: dict):
+        # a header alone is code that handles keys: has_private_key() looks for the key itself
+        self.patterns = [re.compile(p["regex"]) for p in policy["secret_patterns"] if p["id"] != "private-key"]
+        self.allowed = policy.get("secret_scan_allowlist_paths", [])
+
+    def lines(self, rel: str, text: str) -> list[int]:
+        if aplib.match_any(rel, self.allowed):
+            return []
+        return [n for n, line in enumerate(text.splitlines(), start=1) if any(p.search(line) for p in self.patterns)]
+
+
 def list_files(root: Path) -> dict[str, str]:
     """Tracked path -> git mode (160000 = submodule)."""
     entries = (e.split("\t", 1) for e in aplib.git(root, "ls-files", "-s", "-z").split("\0") if e)
@@ -200,7 +228,7 @@ def is_generated(text: str, markers: list[str]) -> bool:
 
 
 def scan(root: Path, policy: dict, ai_globs: list[str] | None = None,
-         include_data: bool = False) -> tuple[list[dict], list[dict]]:
+         include_data: bool = False, secrets: SecretPatterns | None = None) -> tuple[list[dict], list[dict]]:
     """(auditable files with their text, excluded files with the reason).
 
     An excluded file that is source code, configuration, SQL or
@@ -208,7 +236,9 @@ def scan(root: Path, policy: dict, ai_globs: list[str] | None = None,
     says so and is PARTIAL (a folder named build/ or a marker must not be a
     way to hide code). `withheld` marks what is not given to a model without
     the user's agreement: data files (include_data), and .env, key and
-    credentials files (never).
+    credentials files (never). They are looked for first: a file of an
+    excluded folder is not in a lot, but a reviewer could open it.
+    `secret_lines`: lines where the secret scan of the platform matches.
     """
     exc = policy["exclude"]
     max_bytes = int(exc.get("max_file_bytes", 400_000))
@@ -234,29 +264,35 @@ def scan(root: Path, policy: dict, ai_globs: list[str] | None = None,
         if not path.is_file():
             exclude(rel, "deleted from the working tree", source and not pat)
             continue
+        size = path.stat().st_size
+        if aplib.is_secret_file(rel):
+            exclude(rel, "environment, key or credentials file: only the secret scan reads it",
+                    kind in ("code", "infra", "database") and not aplib.is_env_file(rel) and Path(rel).suffix.lower() != ".tfstate",
+                    withheld=True)
+            continue
+        if not include_data and aplib.is_data(rel, size):
+            exclude(rel, "data file, not given to a model without the user's agreement",
+                    source and Path(rel).suffix.lower() not in aplib.DATA_EXT - {".tfvars"}, withheld=True)
+            continue
+        if has_private_key(path):
+            exclude(rel, "holds a private key: only the secret scan reads it", source, withheld=True)
+            continue
+        text = None if kind == "asset" or size > MAX_SCANNED else read_text(path)
+        if text is not None and secrets and (lines := secrets.lines(rel, text)):
+            exclude(rel, "possible secret, not given to a model without the user's agreement", source, withheld=True)
+            excluded[-1]["secret_lines"] = lines[:20]
+            continue
         if pat:
             exclude(rel, f"generated or vendored ({pat})", source)
             continue
         if kind == "asset":
             excluded.append({"path": rel, "reason": "asset (image, font, media or binary)"})
             continue
-        size = path.stat().st_size
-        if aplib.is_secret_file(rel):
-            exclude(rel, "environment, key or credentials file: only the secret scan reads it", withheld=True)
-            continue
-        if not include_data and aplib.is_data(rel, size):
-            exclude(rel, "data file, not given to a model without the user's agreement",
-                    source and Path(rel).suffix.lower() not in aplib.DATA_EXT - {".tfvars"}, withheld=True)
-            continue
         if size > max_bytes:
             exclude(rel, f"too large to be read in full ({size} bytes > {max_bytes})", source)
             continue
-        text = read_text(path)
         if text is None:
             exclude(rel, "binary content", source)
-            continue
-        if aplib.PEM_BODY.search(text):
-            exclude(rel, "holds a private key: only the secret scan reads it", source, withheld=True)
             continue
         if is_generated(text, markers):
             exclude(rel, "generated file (marker in its first lines)", source)
@@ -458,15 +494,20 @@ RX_DOWN = re.compile(r"^[ \t]*--[ \t]*(?:migrate:down|\+\w+[ \t]+down)\b.*?(?=^[
                      re.I | re.M | re.S)
 
 
+def _bare(name: str) -> str:
+    return _ident(name).partition(".")[2]
+
+
 def sql_events(text: str) -> list[tuple[int, str, str, str]]:
-    """(position, event, table, policy name or new name of the table) of a SQL file, in the order of the statements."""
+    """(position, event, table, policy name or new full name of the table) of a SQL file, in the order of the statements."""
     text = RX_DOWN.sub(lambda m: " " * len(m.group(0)), text)
     text = aplib.blank_sql_comments(text)
     ev = [(m.start(), "create", _ident(m.group(1)), "") for m in RX_TABLE.finditer(text)]
     ev += [(m.start(), "drop", _ident(t), "") for m in RX_DROP_TABLE.finditer(text) for t in RX_NAME.findall(m.group(1))]
-    ev += [(m.start(), "rename", _ident(m.group(1)), _ident(m.group(2)).partition(".")[2]) for m in RX_RENAME.finditer(text)]
+    ev += [(m.start(), "rename", t := _ident(m.group(1)), f"{t.partition('.')[0]}.{_bare(m.group(2))}") for m in RX_RENAME.finditer(text)]
+    ev += [(m.start(), "rename", t := _ident(m.group(1)), f"{_bare(m.group(2))}.{t.partition('.')[2]}") for m in RX_SCHEMA.finditer(text)]
     ev += [(m.start(), f"rls-{m.group(2).lower()}", _ident(m.group(1)), "") for m in RX_RLS.finditer(text)]
-    ev += [(m.start(), f"policy-{m.group(1).lower()}", _ident(m.group(3)), m.group(2).strip('"')) for m in RX_POLICY.finditer(text)]
+    ev += [(m.start(), f"policy-{m.group(1).lower()}", _ident(m.group(3)), _bare(m.group(2))) for m in RX_POLICY.finditer(text)]
     return sorted(ev)
 
 
@@ -523,7 +564,7 @@ def inventory(files: list[dict], excluded: list[dict], deps: set[str]) -> dict:
                     policies.pop(table, None)
                     rls.discard(table)
                 elif event == "rename":
-                    new = f"{table.partition('.')[0]}.{policy}"
+                    new = policy
                     if table in created:
                         created[new] = created.pop(table)
                     if table in policies:
@@ -581,14 +622,16 @@ def inventory(files: list[dict], excluded: list[dict], deps: set[str]) -> dict:
 
 
 # --------------------------------------------------------------------------- #
-def build(root: Path, live: bool = False, commit: str | None = None, include_data: bool = False) -> dict:
+def build(root: Path, live: bool = False, commit: str | None = None, include_data: bool = False,
+          include_flagged: bool = False) -> dict:
     commit = aplib.commit_sha(root, commit or "HEAD")
     paths = aplib.audit_paths(root)
     policy = aplib.load_yaml(paths["audit_policy"])
     review_policy = aplib.load_review_policy(paths)
     known = {a["id"] for a in aplib.agents_for(aplib.load_yaml(paths["agents_registry"]), "audit")}
     ai = review_policy["routing"].get("conditional", {}).get("ai-llm-reviewer", {})
-    files, excluded = scan(root, policy, ai.get("paths", []) + ai.get("uncertain_paths", []), include_data)
+    files, excluded = scan(root, policy, ai.get("paths", []) + ai.get("uncertain_paths", []), include_data,
+                           None if include_flagged else SecretPatterns(aplib.load_yaml(aplib.PLATFORM_DIR / "policies/security-policy.yaml")))
     deps = dependency_names(files)
     for f in files:  # a dependency declared in a manifest counts as an import by that manifest
         f["imports"] = deps if MANIFESTS.search(f["path"]) else imports_of(f["text"])
@@ -611,11 +654,12 @@ def build(root: Path, live: bool = False, commit: str | None = None, include_dat
         "commit_sha": commit,
         "live": bool(live),
         "data_included": bool(include_data),
+        "flagged_included": bool(include_flagged),
         # data files, given to the reviewers or not; then test data, always given
         "data_files": sorted([f["path"] for f in files if aplib.is_data(f["path"], f["bytes"])]
                              + [e["path"] for e in excluded if e["reason"].startswith("data file")]),
-        "test_data": sorted(f for f in in_lots if Path(f).suffix.lower() in (".json", ".sql", ".xml", ".yaml", ".yml")
-                            and aplib.is_test_path(f)),
+        "test_data": sorted(f for f in in_lots if RX_FIXTURES.search(f)
+                            or aplib.is_test_path(f) and Path(f).suffix.lower() not in CODE_EXT - {".html"}),
         # files that a coding tool may load by itself as orders when it is started in this repository
         "agent_files": sorted(p for p in [f["path"] for f in files] + [e["path"] for e in excluded]
                               if aplib.match_any(p, LOADED_BY_AGENTS)),
@@ -637,7 +681,7 @@ def build(root: Path, live: bool = False, commit: str | None = None, include_dat
 
 
 # What one audit leaves and the next one must not read. The history stays.
-STALE = ["reports", "live", "lots", "app-map.json", "duplicates.json", "envelope.json"]
+STALE = ["reports", "live", "lots", "app-map.json", "duplicates.json", "envelope.json", "closed"]
 
 
 def reset(directory: Path, root: Path) -> None:
@@ -650,6 +694,11 @@ def reset(directory: Path, root: Path) -> None:
             path.unlink()  # none is ever created here: it comes from the repository
         elif path.name in STALE:
             shutil.rmtree(path) if path.is_dir() else path.unlink()
+
+
+def close(directory: Path, root: Path) -> None:
+    """The audit is over: what it withheld no longer limits the next reviews (guard-readonly.py)."""
+    aplib.write_output(directory / "closed", "audit over\n", root)
 
 
 def write_lots(result: dict, directory: Path, root: Path) -> None:
@@ -696,11 +745,18 @@ def to_markdown(m: dict) -> str:
     withheld = [e for e in m["excluded"] if e.get("withheld")]
     if withheld:
         out += ["", f"## Non attribués aux relecteurs ({len(withheld)})", "",
-                "Fichiers de données (à transmettre avec `--include-data`, seulement si l'utilisateur l'accepte) et fichiers "
-                "`.env`, clés et identifiants (jamais) :", ""]
+                "Fichiers de données (à transmettre avec `--include-data`, seulement si l'utilisateur l'accepte), fichiers "
+                "`.env`, clés et identifiants (jamais), et fichiers où un secret est peut-être écrit (section suivante) :", ""]
         out += [f"- {json.dumps(e['path'], ensure_ascii=False)}" for e in withheld[:40]]
         if len(withheld) > 40:
             out.append(f"- … et {len(withheld) - 40} autres (`excluded`, champ `withheld`)")
+    if flagged := [e for e in withheld if e.get("secret_lines")]:
+        out += ["", f"## Secret possible ({len(flagged)})", "",
+                "Le secret est à changer s'il est vrai. Ces fichiers ne sont lus par personne, sauf si l'utilisateur accepte que "
+                "leur contenu parte au fournisseur du modèle (`--include-flagged`) :", ""]
+        out += [f"- {json.dumps(e['path'], ensure_ascii=False)}, ligne(s) {', '.join(map(str, e['secret_lines'][:5]))}" for e in flagged[:40]]
+        if len(flagged) > 40:
+            out.append(f"- … et {len(flagged) - 40} autres (`excluded`, champ `secret_lines`)")
     return "\n".join(out) + "\n"
 
 
@@ -714,6 +770,9 @@ def main(argv=None) -> int:
                     help="with --out: first remove the reports, evidence and lots of the previous audit (its history stays)")
     ap.add_argument("--include-data", action="store_true",
                     help="the USER accepted, in the conversation, that the data files of the repository are read by the model")
+    ap.add_argument("--include-flagged", action="store_true",
+                    help="the USER accepted that the files where a secret may be written are read by the model")
+    ap.add_argument("--close", type=Path, metavar="DIR", help="only mark the audit of this folder as over, if there is one")
     ap.add_argument("--markdown", action="store_true", help="print a summary instead of the JSON")
     args = ap.parse_args(argv)
     root = (args.root or Path.cwd()).resolve()
@@ -722,22 +781,29 @@ def main(argv=None) -> int:
     except RuntimeError:
         print("map-app: not a git repository (the audit reads the files tracked by git)", file=sys.stderr)
         return 3
-    if args.new_audit:
-        if not args.out:
-            ap.error("--new-audit needs --out")
-        reset(args.out.parent, root)
+    if args.close:
+        if (args.close / "app-map.json").is_file():
+            close(args.close, root)
+        return 0
+    if args.new_audit and not args.out:
+        ap.error("--new-audit needs --out")
     try:
-        result = build(root, live=args.live, commit=args.commit, include_data=args.include_data)
+        aplib.commit_sha(root, args.commit or "HEAD")
+    except RuntimeError:
+        print("map-app: the repository has no commit yet, or --commit names none", file=sys.stderr)
+        return 3
+    try:
+        result = build(root, live=args.live, commit=args.commit, include_data=args.include_data, include_flagged=args.include_flagged)
     except UnknownAgent as exc:
         print(f"map-app: the audit policy names an unknown reviewer: {exc}", file=sys.stderr)
         return 3
     result["started_at"] = dt.datetime.now(dt.timezone.utc).strftime("%Y-%m-%dT%H%M%SZ")  # identifies this audit
-    if not result["commit_sha"]:
-        print("map-app: the repository has no commit yet", file=sys.stderr)
-        return 3
     text = aplib.dump_json(result)
     if args.out:
+        if args.new_audit:  # only now: a failure above keeps the previous audit
+            reset(args.out.parent, root)
         aplib.write_output(args.out, text, root)
+        (args.out.parent / "closed").unlink(missing_ok=True)
         write_lots(result, args.out.parent / "lots", root)
         sys.stderr.write(to_markdown(result))
     else:

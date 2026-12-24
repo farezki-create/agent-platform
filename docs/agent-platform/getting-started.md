@@ -183,9 +183,11 @@ Comment lire le rapport :
   lus que si vous l'acceptez, les autres jamais.
   Sous Claude Code, un garde-fou refuse aussi aux relecteurs de les ouvrir ou de
   chercher dedans ; ailleurs, c'est une consigne. Ce tri se fait d'après le nom, le
-  dossier et la présence d'une clé privée : une donnée réelle dans un fichier au nom
+  dossier et la présence d'une clé privée ou d'un secret de forme connue : une donnée réelle dans un fichier au nom
   ordinaire (par exemple `tests/fixtures/liste.json`) est lue. La commande nomme les
   données de test transmises : vérifiez-les.
+- Un fichier où l'analyse reconnaît un secret possible n'est lu par personne, et l'audit
+  est partiel, sauf si vous acceptez (`--include-flagged`). Changez d'abord le secret.
 - Dans un dépôt qui n'est pas de confiance, votre outil peut charger `CLAUDE.md`,
   `AGENTS.md`, `.claude/` ou `.mcp.json` comme des ordres avant même la commande : la
   cartographie les liste, mais trop tard pour l'empêcher. Ouvrez d'abord ces fichiers
@@ -197,7 +199,8 @@ Comment lire le rapport :
 - Si un relecteur spécialisé atteint son nombre maximal de lots (`max_lots` dans
   `audit-policy.yaml`), son domaine est « partiel » et l'audit aussi.
 - La note sert à suivre l'évolution d'une même application, pas à comparer deux
-  applications.
+  applications. Le calcul est toujours le même, mais les constats viennent d'un modèle :
+  deux audits du même code peuvent donner des notes un peu différentes.
 
 Durée et coût : au moins un relecteur par domaine concerné, plusieurs sur une
 grosse application (lots de 300 Ko). La commande annonce le nombre de lots avant

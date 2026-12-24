@@ -23,7 +23,7 @@ Bonnes pratiques Git : périmètre d'une revue (base, merge-base, SHA), branches
 
 ## Prérequis
 
-- Dépôt Git ; branche par défaut connue (`git symbolic-ref refs/remotes/origin/HEAD`).
+- Dépôt Git ; branche par défaut connue (`git rev-parse --abbrev-ref origin/HEAD`).
 
 ## Instructions opérationnelles
 

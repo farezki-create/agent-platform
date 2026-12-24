@@ -655,23 +655,25 @@ _TEST_CLASS = re.compile(r"(^|/|[a-z0-9_])Tests?\.(java|kt|cs|scala|php)$")  # c
 _ENV_EXAMPLE = re.compile(r"(^|[._-])(examples?|samples?|template|dist|defaults)(\.env)?$")
 # credentials.sample.json: also before the extension of a configuration file. Not example.pem.
 _EXAMPLE = re.compile(r"(^|[._-])(examples?|samples?|template|dist|defaults)(\.(json|ya?ml|toml))?$")
-_ENV_NAME = re.compile(r"\.env(rc)?(\.|$)|.+\.env$|.+\.env\.(?!(.*\.)?(ts|tsx|js|jsx|mjs|cjs|py|rb|go|php|sh|md|vue)$)")
+_NOT_CODE = r"(?!(?:.*\.)?(?:ts|tsx|js|jsx|mjs|cjs|py|rb|go|rs|java|kt|cs|php|sh|md|mdx|vue|svelte|html)$)"
+_BACKUP = re.compile(r"(\.(bak|old|orig|save|backup|swp)|~)+$")
+_ENV_NAME = re.compile(rf"\.env(rc)?(\.|$)|\.env(rc)?[-_]{_NOT_CODE}|.+\.env$|.+\.env[._-]{_NOT_CODE}|\.dev\.vars(\.|$)")
 _SECRET_NAME = re.compile(
-    r".+\.(pem|key|p12|pfx|jks|keystore|ppk|kdbx)$|id_(rsa|dsa|ecdsa|ed25519)$|\.(netrc|pypirc|pgpass|htpasswd|dockercfg)$"
-    r"|\.npmrc$|\.yarnrc(\.yml)?$|.+\.tfstate(\..+)?$|(.*[._-])?kubeconfig(\..+)?$|(.*[._-])?secrets?\.(json|ya?ml|toml)$"
-    r"|(.*[._-])?(service[._-]?account|client[._-]?secret)[\w.-]*\.json$|(.*[._-])?credentials(\.json)?$")
+    rf".+\.(pem|key|p8|p12|pfx|jks|keystore|ppk|kdbx)$|id_(rsa|dsa|ecdsa|ed25519)$|\.(netrc|pypirc|pgpass|htpasswd|dockercfg)$"
+    rf"|\.npmrc$|\.yarnrc(\.yml)?$|.+\.tfstate(\..+)?$|(.*[._-])?kubeconfig([._-]{_NOT_CODE}.*)?$|(.*[._-])?secrets?\.(json|ya?ml|toml)$"
+    rf"|(.*[._-])?(service[._-]?account|client[._-]?secret)[\w.-]*\.json$|(.*[._-])?credentials(\.json)?$")
 _SECRET_PATH = re.compile(r"(^|/)(\.docker/config\.json|\.kube/config)$")
 
 
 def is_env_file(path: str) -> bool:
     """A .env file that may hold real values (not .env.example and the like)."""
-    name = path.rsplit("/", 1)[-1].lower()
+    name = _BACKUP.sub("", path.rsplit("/", 1)[-1].lower())
     return bool(_ENV_NAME.match(name)) and not _ENV_EXAMPLE.search(name)
 
 
 def is_secret_file(path: str) -> bool:
     """.env, private key or credentials file, by its name: never given to a reviewer."""
-    name = path.rsplit("/", 1)[-1].lower()
+    name = _BACKUP.sub("", path.rsplit("/", 1)[-1].lower())
     return is_env_file(path) or bool(_SECRET_PATH.search(path.lower())) \
         or (bool(_SECRET_NAME.match(name)) and not _EXAMPLE.search(name))
 

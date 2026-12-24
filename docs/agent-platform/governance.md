@@ -23,7 +23,10 @@ réglé en lecture seule. Cette politique vient
 toujours de la plateforme : un dépôt audité ne peut pas la remplacer.
 Les preuves restent dans `.agent-reports/audit/live` jusqu'à l'audit suivant ou à
 `live-evidence.py --purge`, que la commande propose à la fin : ne les gardez pas
-plus longtemps que nécessaire. Le script ne sait pas quel fournisseur de modèle les
+plus longtemps que nécessaire. Votre outil peut garder de son côté une copie **brute** des
+réponses des connecteurs (historique de la conversation, sous `~/.claude/projects` pour
+Claude Code) : ni le nettoyage ni `--purge` n'y touchent, supprimez-la vous-même. Les
+relecteurs n'y ont pas accès sous Claude Code après une collecte `live`. Le script ne sait pas quel fournisseur de modèle les
 lit ni dans quel pays : c'est à vous de le vérifier avant de lancer `live`.
 
 **Outils des relecteurs** : lecture seule (git, recherche, `jq`). Les analyseurs
@@ -37,7 +40,10 @@ clés et données retenues, et les connecteurs MCP. Pour une recherche ou un pat
 relance la même commande limitée aux noms de fichiers et regarde ceux qui seraient
 affichés ; s'il ne peut pas lire cette liste avec certitude, il refuse. Pendant un audit,
 un fichier inconnu de la cartographie (ignoré par git, ou effacé depuis) est jugé
-d'après son nom. Une commande inoffensive peut donc être refusée : le relecteur la réécrit.
+d'après son nom, même si vous avez accepté la lecture des données : l'accord vaut pour
+les fichiers nommés. Ces restrictions durent jusqu'au rapport de l'audit, ou jusqu'à
+`map-app.py --close` s'il a été interrompu. Un paramètre d'outil inconnu (par exemple
+l'envoi vers une autre machine) est refusé. Une commande inoffensive peut donc être refusée : le relecteur la réécrit.
 Limites : une valeur recopiée dans un fichier au nom ordinaire n'est pas reconnue, et
 un compte ou une liste de fichiers trouvés renseigne un peu sur un fichier retenu ; il
 suppose que `git`, `grep` et `rg` du shell sont ceux du système, pas des alias. Il
@@ -78,7 +84,7 @@ Source : `agent-platform/policies/permissions-policy.yaml`.
 | Harnais | Lecture seule imposée par | Shell | Délégation |
 |---|---|---|---|
 | Cursor | `readonly: true` (sous-agent) | restreint par le mode lecture seule de Cursor | `code-reviewer` uniquement |
-| Claude Code | `tools: Read, Grep, Glob, Bash` + `disallowedTools` + hook `PreToolUse` → `guard-readonly.py` (liste blanche, refus de `;`, `&&`, `>`, `$`… ; `|` accepté entre commandes de la liste) | liste blanche | `Agent` donné à `code-reviewer` seulement |
+| Claude Code | `tools: Read, Grep, Glob, Bash` + `disallowedTools` + hook `PreToolUse` → `guard-readonly.py` (liste blanche, refus de `;`, `&&`, `>`, `$`… ; tube accepté entre commandes de la liste) | liste blanche | `Agent` donné à `code-reviewer` seulement |
 | Codex | `--sandbox read-only` (CLI / config) ; instructions | sandbox | instructions |
 | GitHub Copilot | `tools: [read, search, execute]` (+ `agent`) | `execute` **n'est pas** en lecture seule : protection par instructions | `agent` pour `code-reviewer` |
 | OpenCode | `permissions` : refus global puis autorisations, `edit`/`webfetch`/`websearch` refusés, shell en liste blanche | liste blanche | `subagent` limité aux Tier 5 |

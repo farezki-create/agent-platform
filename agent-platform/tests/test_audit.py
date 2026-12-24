@@ -79,6 +79,9 @@ APP = {
 }
 
 
+SAME_COMMIT = "même commit que l'audit précédent : l'écart vient des relecteurs, pas du code"
+
+
 class AuditRepo(unittest.TestCase):
     def setUp(self):
         self.repo = TempRepo(with_platform=False)
@@ -368,7 +371,7 @@ class Scores(AuditRepo):
         self.assertEqual(second["comparison"]["previous_date"], "2026-01-01")
         self.assertGreater(second["comparison"]["global_score_delta"], 0)
         self.assertEqual(second["comparison"]["counts_delta"]["HIGH"], -1)
-        self.assertEqual(second["comparison"]["warnings"], [])
+        self.assertEqual(second["comparison"]["warnings"], [SAME_COMMIT])
 
     def test_history_keeps_two_audits_of_the_same_day_and_warns_when_the_model_changed(self):
         m = self.map()
@@ -377,7 +380,7 @@ class Scores(AuditRepo):
             (self.dir / "app-map.json").write_text(json.dumps({**m, "started_at": started}))
             res = self.audit("--model", model)
         self.assertEqual(len(list((self.dir / "history").iterdir())), 2)  # the same audit replaces its own entry
-        self.assertEqual(res["comparison"]["warnings"], ["modèle : a → b"])
+        self.assertEqual(res["comparison"]["warnings"], [SAME_COMMIT, "modèle : a → b"])
         self.assertIn("avec prudence", (self.dir / "audit.md").read_text())
 
     def test_live_audit_without_evidence_is_partial(self):
@@ -738,17 +741,71 @@ class HostileRepository(AuditRepo):
             alter table "user-notes" enable row level security;
             create table a(id int); alter table a rename to b; alter table b enable row level security;
             create table "Gone, really"(id int); drop table "Gone, really", c;
+            create unlogged table u(id int); alter table u force row level security, enable row level security;
+            create schema app; create table moved(id int); alter table moved set schema app;
+            create policy Read_All on u for select using (true); drop policy read_all on u;
         """)
         self.repo.commit("sql")
         db = self.map()["inventory"]["database"]
-        self.assertEqual([(t["name"], t["rls_enabled"]) for t in db["tables"]], [("public.b", True), ("public.notes", False), ("public.orgs", True), ("public.user-notes", True)])
+        self.assertEqual([(t["name"], t["rls_enabled"]) for t in db["tables"]], [("app.moved", False), ("public.b", True), ("public.notes", False), ("public.orgs", True), ("public.u", True), ("public.user-notes", True)])
         self.assertEqual(db["security_definer_occurrences"], 0)
+
+    def test_what_is_withheld_does_not_depend_on_the_folder(self):
+        key = "-----BEGIN PRIVATE" + " KEY-----\n" + "A" * 64
+        self.repo.write("dist/export.csv", "a,b\n")
+        self.repo.write("build/config.js", f"const k = `{key}`\n")
+        self.repo.write("build/big.js", "x" * 500_000 + key)
+        self.repo.write("k8s/secrets.yaml", "a: b\n")
+        self.repo.commit("x")
+        m = self.map()
+        held = {e["path"]: e for e in m["excluded"] if e.get("withheld")}
+        self.assertLessEqual({"dist/export.csv", "build/config.js", "build/big.js", "k8s/secrets.yaml"}, set(held))
+        self.assertTrue(held["k8s/secrets.yaml"].get("unread_source"))
+
+    def test_a_file_with_a_possible_secret_waits_for_the_user(self):
+        self.repo.write("src/pay.ts", "const a = 1\nconst k = 'sk_" + "live_" + "a1B2" * 6 + "'\n")
+        self.repo.commit("x")
+        m = self.map()
+        entry = next(e for e in m["excluded"] if e["path"] == "src/pay.ts")
+        self.assertEqual((entry["withheld"], entry["unread_source"], entry["secret_lines"]), (True, True, [2]))
+        self.assertIn("src/pay.ts", {f for lot in self.map("--include-flagged")["lots"] for f in lot["files"]})
+
+    def test_all_test_data_is_named(self):
+        for rel in ("tests/fixtures/people.txt", "tests/fixtures/user.ts", "tests/mail.eml", "tests/a.test.ts"):
+            self.repo.write(rel, "x\n")
+        self.repo.commit("x")
+        self.assertLessEqual({"tests/fixtures/people.txt", "tests/fixtures/user.ts", "tests/mail.eml"}, set(self.map()["test_data"]))
+        self.assertNotIn("tests/a.test.ts", self.map()["test_data"])
+
+    def test_a_wrong_commit_keeps_the_previous_audit(self):
+        self.map()
+        (self.dir / "reports").mkdir(exist_ok=True)
+        (self.dir / "reports/x.json").write_text("{}")
+        p = self.script("map-app.py", "--new-audit", "--out", str(self.dir / "app-map.json"), "--commit", "nothing")
+        self.assertEqual((p.returncode, "Traceback" in p.stderr), (3, False))
+        self.assertTrue((self.dir / "reports/x.json").exists())
+        with tempfile.TemporaryDirectory() as d:
+            run(["git", "init", "-q"], cwd=Path(d))
+            p = run(["python3", str(SCRIPTS / "map-app.py")], cwd=Path(d))
+            self.assertEqual((p.returncode, "Traceback" in p.stderr), (3, False))
+
+    def test_an_audit_is_closed_by_its_report_or_by_hand(self):
+        closed = self.dir / "closed"
+        self.deliver(self.map())
+        self.assertFalse(closed.exists())
+        self.audit()
+        self.assertTrue(closed.exists())
+        self.map()
+        self.assertFalse(closed.exists())
+        self.script("map-app.py", "--close", str(self.dir))
+        self.assertTrue(closed.exists())
 
     def test_names_of_secret_files(self):
         for name in (".npmrc", ".yarnrc.yml", "infra/terraform.tfstate", "terraform.tfstate.backup", "kubeconfig", "prod-kubeconfig.yaml",
-                     ".docker/config.json", "secrets.yaml", ".env.example.local", ".env.template.production", "app.env.secrets", "example.pem"):
+                     ".docker/config.json", "secrets.yaml", ".env.example.local", ".env.template.production", "app.env.secrets", "example.pem",
+                     ".env-prod", ".env_local", ".env~", ".env.bak", ".dev.vars", ".dev.vars.staging", "AuthKey.p8", "server.key.old", "id_rsa~", "kubeconfig-prod"):
             self.assertTrue(aplib.is_secret_file(name), name)
-        for name in (".env.example", "example.env", "credentials.sample.json", "app.env.ts", "src/env.ts", "config.json", "secrets.py", "tfstate.md"):
+        for name in (".env.example", "example.env", "credentials.sample.json", "app.env.ts", "src/env.ts", "config.json", "secrets.py", "tfstate.md", "kubeconfig.go", "kubeconfig.test.ts", "src/env-loader.ts", "example.env.bak", ".envoy.yaml"):
             self.assertFalse(aplib.is_secret_file(name), name)
 
     def test_the_map_lists_the_orders_a_tool_may_load(self):

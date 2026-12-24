@@ -24,7 +24,9 @@ What a model cannot influence:
   ({"groups": [["code-reviewer#1:CR-001", "saas-product-reviewer#1:SAAS-003"]]},
   names given by --list). A group is accepted only between different sources
   and on one file; the most severe finding speaks for the group, whole, and
-  every title is listed, so grouping can neither lower a severity nor hide a finding.
+  every title is listed, so grouping can neither lower a severity nor hide a
+  finding. It does raise the score, since a group counts once: the report says
+  how many findings the main agent grouped.
 
 Exit code 0 when the report is written (an audit is not a merge gate);
 with --strict, 2 when the audit is PARTIAL.
@@ -131,6 +133,7 @@ def apply_groups(findings: list[dict], groups, notes: list[dict]) -> list[dict]:
         refuse("format invalide")
         return findings
     owner = {s: f for f in findings for s in f["sources"]}
+    grouped = 0
     for group in groups:
         if not isinstance(group, list) or not all(isinstance(s, str) for s in group):
             refuse("format invalide")
@@ -149,7 +152,7 @@ def apply_groups(findings: list[dict], groups, notes: list[dict]) -> list[dict]:
         if len(reviewers) != len(set(reviewers)):
             refuse(f"deux constats du même relecteur ({', '.join(group)})")
             continue
-        if len({m["file"] for m in members if m["file"]}) > 1:
+        if len({m["file"] for m in members}) > 1:
             refuse(f"fichiers différents ({', '.join(group)})")
             continue
         members.sort(key=strength)
@@ -159,6 +162,10 @@ def apply_groups(findings: list[dict], groups, notes: list[dict]) -> list[dict]:
             for s in m["sources"]:
                 owner[s] = head
             findings = [f for f in findings if f is not m]
+            grouped += 1
+    if grouped:
+        notes.append({"source": "duplicates", "text": f"{grouped} constat(s) regroupé(s) avec un autre par l'agent principal : "
+                      "chaque groupe compte une fois, les notes sont donc plus hautes que sans regroupement."})
     return findings
 
 
@@ -270,6 +277,9 @@ def evaluate(audit_dir: Path, app_map: dict, policy: dict, review_policy: dict, 
     if n := len(app_map.get("test_data") or []):
         limitations.append({"source": "app-map", "text": f"{n} fichier(s) de données de test attribué(s) aux relecteurs : "
                             "le script ne sait pas s'ils viennent de vraies personnes."})
+
+    if app_map.get("flagged_included"):
+        limitations.append({"source": "app-map", "text": "fichiers où un secret est peut-être écrit attribués aux relecteurs (accord déclaré)."})
 
     # ---------------- findings: merge, deduplicate --------------------------
     merged: dict[str, dict] = {}
@@ -398,7 +408,8 @@ def evaluate(audit_dir: Path, app_map: dict, policy: dict, review_policy: dict, 
             changed.append(f"complétude : {previous['completeness']} ({previous['coverage_pct']} % lus) → "
                            f"{completeness['status']} ({coverage_all} % lus)")
         comparison = {
-            "warnings": changed + [f"{label} : {before.get(key, UNKNOWN)} → {context[key]}" for key, label in CONTEXT.items()
+            "warnings": (["même commit que l'audit précédent : l'écart vient des relecteurs, pas du code"]
+                         if previous.get("commit_sha") == commit else []) + changed + [f"{label} : {before.get(key, UNKNOWN)} → {context[key]}" for key, label in CONTEXT.items()
                          if before.get(key, UNKNOWN) != context[key]],
             "previous_commit": previous.get("commit_sha"), "previous_date": previous.get("generated_on"),
             "global_score_delta": (g_score - previous["global"]["score"])
@@ -480,6 +491,8 @@ def to_markdown(res: dict, app_map: dict, policy: dict) -> str:
         out += ["", "## Évolution depuis l'audit précédent", "",
                 f"Audit précédent : {_code(cmp_['previous_commit'][:12])} du {_txt(cmp_['previous_date'])}. "
                 f"Note globale : {cmp_['previous_global_score']} → {g['score']} ({_signed(cmp_['global_score_delta'])}).", ""]
+        out += ["Le calcul est exact pour des rapports donnés, mais les constats sont écrits par un modèle : deux audits du même "
+                "code peuvent donner des notes différentes. Un petit écart ne prouve ni progrès ni recul.", ""]
         if cmp_["warnings"]:
             out += ["> Comparaison à prendre avec prudence, les conditions ont changé — "
                     + " ; ".join(_txt(w) for w in cmp_["warnings"]) + ".", ""]
@@ -734,6 +747,7 @@ def main(argv=None) -> int:
     aplib.write_output(args.markdown or (args.dir / "audit.md"), md, root)
     if not args.no_history:
         aplib.write_output(history / name, aplib.dump_json(history_entry(res)), root)
+    aplib.load_script("map-app").close(args.dir, root)
     sys.stdout.write(md)
     return 2 if args.strict and res["completeness"]["status"] == "PARTIAL" else 0
 

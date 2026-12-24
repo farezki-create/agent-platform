@@ -24,6 +24,8 @@ et tu ne corriges aucune anomalie dans ce workflow.
    uniquement ; il est ignoré par Git).
    Si `git check-ignore -q .agent-reports` échoue, ajoute la ligne `.agent-reports/`
    à `.git/info/exclude` (local, jamais committé) : n'édite pas `.gitignore`.
+   Si aucun `/audit` n'est en cours, lève les restrictions d'un audit interrompu :
+   `python3 "${CLAUDE_PLUGIN_ROOT}/scripts/map-app.py" --close .agent-reports/audit`
 3. Impact (déterministe) :
    `python3 "${CLAUDE_PLUGIN_ROOT}/scripts/detect-impact.py" --base <BASE> --head <SHA> --full --out .agent-reports/impact.json`
    Les relecteurs de `required_agents` sont **obligatoires**.

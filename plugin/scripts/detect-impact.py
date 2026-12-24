@@ -270,7 +270,6 @@ def main(argv: list[str] | None = None) -> int:
     }
     text = aplib.dump_json(result)
     if args.out:
-        args.out.parent.mkdir(parents=True, exist_ok=True)
         aplib.write_output(args.out, text, root)
         print(f"required agents: {', '.join(result['required_agents'])}", file=sys.stderr)
     else:

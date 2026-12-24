@@ -191,6 +191,8 @@ class WithheldFiles(unittest.TestCase):
             for cmd in ("cat src/a.ts", "cat src/list.json", "cat .agent-reports/audit/app-map.json"):
                 self.assertTrue(ok(cmd), cmd)
             put(".agent-reports/audit/app-map.json", json.dumps({**m, "data_included": True}))
+            self.assertFalse(ok("cat exports/patients.csv"))  # never named to the user
+            put(".agent-reports/audit/app-map.json", json.dumps({**m, "data_included": True, "lots": [{"files": ["src/a.ts", "exports/patients.csv"]}]}))
             self.assertTrue(ok("cat exports/patients.csv"))
             put(".agent-reports/audit/app-map.json", json.dumps({**m, "data_included": True, "commit_sha": "0" * 40}))
             self.assertFalse(ok("cat exports/patients.csv"))  # agreement given for another commit
@@ -198,6 +200,78 @@ class WithheldFiles(unittest.TestCase):
             self.assertFalse(ok("cat src/a.ts"))  # the same file on a disk that ignores case
             put(".agent-reports/audit/app-map.json", "{")
             self.assertFalse(ok("cat src/a.ts"))
+            put(".agent-reports/audit/app-map.json", json.dumps(m))
+            put(".agent-reports/audit/closed")
+            self.assertTrue(ok("cat exports/patients.csv"))  # the audit is over
+            self.assertFalse(ok("cat .env"))
+
+    def test_a_path_is_judged_by_its_place_even_when_it_does_not_exist(self):
+        for path in ("/proc/99999999/environ", "/proc/self/cwd/src/a.ts", "/proc/99999999/root/etc/passwd", "/dev/fd/3", "/dev/stdin",
+                     "/nowhere/x", "../nowhere", "/sys/x", "src/../../x"):
+            for cmd in ("cat", "head", "wc", "jq .", "ls", "sort"):
+                self.assertFalse(guard.check_command(f"{cmd} {path}", PROFILE, self.dir)[0], (cmd, path))
+            self.assertFalse(guard.decide({"tool_name": "Read", "tool_input": {"file_path": path}, "cwd": str(self.dir)}, PROFILE)[0], path)
+        self.assertTrue(guard.check_command("cat src/missing.ts", PROFILE, self.dir)[0])
+
+    def test_links_to_a_process_are_refused(self):
+        with tempfile.TemporaryDirectory() as d:
+            top = Path(d).resolve()
+            run(["git", "init", "-q"], cwd=top)
+            (top / "a").symlink_to("b")
+            (top / "b").symlink_to("/proc/self/cwd")
+            self.assertFalse(guard.check_command("cat a/x.txt", PROFILE, top)[0])
+            (top / "loop").symlink_to("loop")
+            self.assertFalse(guard.check_command("cat loop", PROFILE, top)[0])
+        self.assertFalse(guard.check_command("grep -R KEY src", PROFILE, self.dir)[0])  # follows the links
+
+    def test_other_ways_found_by_the_reviews(self):
+        for cmd in ("git log --format=%+GG", "git log --format=%-G?", "git log '--format=% GK'", "git show --pretty=format:%h%+G?",
+                    "grep -v s*", "grep -- s*", "jq *", "cat .git/CONFIG", "cat .GIT/config"):
+            with self.subTest(cmd=cmd):
+                self.assertFalse(guard.check_command(cmd, PROFILE, self.dir)[0])
+
+    def test_unknown_parameters_of_a_tool_are_refused(self):
+        calls = {"Bash": {"command": "git status"}, "Read": {"file_path": "src/a.ts"}, "Grep": {"pattern": "x", "path": "src"}, "Glob": {"pattern": "*.md"}}
+        for tool, ti in calls.items():
+            def ok(**more):
+                return guard.decide({"tool_name": tool, "tool_input": {**ti, **more}, "cwd": str(self.dir)}, PROFILE)[0]
+            self.assertTrue(ok(), tool)
+            self.assertTrue(ok(_host=""), tool)
+            self.assertFalse(ok(_host="laptop"), tool)
+            self.assertFalse(ok(dangerouslyDisableSandbox=True), tool)
+
+    def test_folders_that_the_search_really_skips(self):
+        with tempfile.TemporaryDirectory() as d:
+            top = Path(d).resolve()
+            run(["git", "init", "-q"], cwd=top)
+            (top / "node_modules/p").mkdir(parents=True)
+            (top / "node_modules/p/.env").write_text("KEY=1")
+            (top / "a.ts").write_text("KEY")
+            real = guard._run
+            def grep():
+                return guard.decide({"tool_name": "Grep", "tool_input": {"pattern": "KEY", "output_mode": "content"}, "cwd": d}, PROFILE)[0]
+            self.assertFalse(grep())
+            (top / ".gitignore").write_text("node_modules/\n")
+            self.assertTrue(grep())
+            with unittest.mock.patch.object(guard, "_run", lambda cwd, argv: None if argv[0] == "rg" else real(cwd, argv)):
+                self.assertTrue(guard.check_command("rg KEY", PROFILE, top)[0])
+                for option in ("--hidden", "--no-ignore", "-u"):
+                    self.assertFalse(guard.check_command(f"rg {option} KEY", PROFILE, top)[0], option)
+            (top / ".ignore").write_text("!node_modules\n")
+            self.assertFalse(grep())
+
+    def test_production_logs_kept_by_the_tool(self):
+        with tempfile.TemporaryDirectory() as d, unittest.mock.patch.object(guard.Path, "home", lambda: Path(d) / "home"):
+            repo = Path(d).resolve() / "repo"
+            f = Path(d).resolve() / "home/.claude/projects/p/s1/tool-results/x.txt"
+            for p in (f.parent, repo / ".agent-reports/audit"):
+                p.mkdir(parents=True)
+            f.write_text("x")
+            run(["git", "init", "-q"], cwd=repo)
+            for live in (False, True):
+                (repo / ".agent-reports/audit/app-map.json").write_text(json.dumps({"commit_sha": "0", "live": live, "excluded": [], "lots": []}))
+                ok = guard.decide({"tool_name": "Read", "tool_input": {"file_path": str(f)}, "cwd": str(repo), "session_id": "s1"}, PROFILE)[0]
+                self.assertEqual(ok, not live)
 
 
 class GuardTests(unittest.TestCase):

@@ -22,6 +22,8 @@ et tu ne corriges aucune anomalie dans ce workflow.
    Signale les changements non commités : ils ne font pas partie de la revue.
 2. Prépare le dossier `.agent-reports/` (vide les anciens rapports de ce dossier
    uniquement ; il est ignoré par Git).
+   Si aucun `/audit` n'est en cours, lève les restrictions d'un audit interrompu :
+   `python3 agent-platform/scripts/map-app.py --close .agent-reports/audit`
 3. Analyse statique :
    `python3 agent-platform/scripts/run-static-analysis.py --base <BASE> --head <SHA> --out .agent-reports/static-analysis.json`
 4. Revue : invoque le sous-agent `terraform-iac-reviewer` avec SHA, base et liste des fichiers
